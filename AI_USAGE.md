@@ -66,6 +66,14 @@ Found in the self-review after part 2 was done (all fixed, each with a test):
 
 How the concurrency tests were checked: I temporarily swapped the conditional `UPDATE` for a naive "read usage, check in JavaScript, then write" version. Scenario 5 (5 credits left, 10 parallel requests) then failed, with all 10 succeeding. The real version passes. So the test catches the race it's meant to catch.
 
+### Part 4: generation jobs
+
+17. **Two tests didn't test what their names said.** The first "canceled while running stays canceled" test ran a hand-written `UPDATE` instead of the real worker, so it proved nothing about the worker's code. The first worker-restart test claimed "no other worker takes a leased job" but never tried to claim it. *Caught by:* self-review, reading each test against its title. *Fix:* the cancel test now cancels from inside a running provider call and lets the real worker finish. The lease test now polls the queue and checks the job is skipped. To prove they matter, I removed the fence from the worker's final write, and the cancel test failed (the job flipped to `succeeded`). I removed the account lock from job creation, and scenario 4 accepted 10 jobs instead of 3.
+
+18. **A URL-expiry check that can't run everywhere.** The sandbox the assistant tested in uses `moto_server` for S3, which doesn't enforce presigned URL expiry. An expired URL still returned 200. Rather than claim expiry was tested, the expiry test is skipped only when `TEST_S3_IS_MOTO=1`, and runs against RustFS (which does enforce it) on a normal `docker compose` setup. *Verified:* on my Windows machine with RustFS, all 66 tests pass, including "stop working after they expire".
+
+19. **Signed URLs would have pointed at a host the browser can't reach.** Inside Docker, the app reaches storage at `http://rustfs:9000`, and a presigned URL is only valid for the host it was signed for. *Caught by:* the assistant during design. *Fix:* sign with `S3_PUBLIC_ENDPOINT` (`http://localhost:9000`).
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
@@ -74,9 +82,13 @@ These aren't bugs, but a reviewer should know about them:
 - **`last_used_at` is written on every authenticated request.** That's fine at this scale. At high traffic it should be throttled, for example to once a minute per key.
 - **`request.auth` is typed as always present**, even on routes without `requireAuth`. It's safe today because only protected routes read it.
 - **No limit on keys per account.** Each login creates a new key.
-- **Not built yet (brief Musts, planned for later parts):** email verification, a minimal dashboard, key rotation (scenario 3), the audit log (a Should), and the parallel-generation limit (part 4, enforced when jobs exist).
+- **Not built yet (brief Musts, planned for later parts):** a real music model for live keys (needs a provider API key; live keys use the mock and say so in `model`), email verification, a minimal dashboard, key rotation (scenario 3), webhooks (part 5), and the audit log (a Should).
 - **Overage is recorded but not invoiced.** `overage_credits` per period is what finance would bill. There's no price per overage credit and no Stripe yet.
 - **Requests with invalid keys aren't rate limited.** The limit is per account, and an invalid key has no account. A flood of bad keys still costs one indexed database lookup each. A per-IP limit on failed auth would close this.
 - **Rate-limit windows can allow a short burst of up to 2x the limit.** That's 60 requests at the end of one window plus 60 at the start of the next. A sliding window or token bucket would smooth this out.
 - **The client IP comes from the connection.** Behind a load balancer, Fastify's `trustProxy` must be enabled, or every user shares one IP for the sign-up/login limit.
 - **Rate limiting fails open.** If Redis is down, limits aren't enforced. This is a deliberate trade-off (availability over strictness), and `/health` reports `degraded`.
+- **Idempotency-Key is only on `POST /v1/generations`**, and stored keys never expire.
+- **Canceling a running job doesn't stop the provider call.** The result is discarded and the credits refunded, but the model's cost is still spent.
+- **If the S3 upload fails after the model succeeded,** the retry calls the model again (cost). Caching the audio before upload would avoid this.
+- **Polling counts toward the hourly rate limit.** See DECISIONS.md #10.

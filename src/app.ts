@@ -10,10 +10,16 @@ import { authRoutes } from './auth/routes.js';
 import { keyRoutes } from './keys/routes.js';
 import { billingRoutes } from './billing/routes.js';
 import { adminRoutes } from './admin/routes.js';
+import { generationRoutes } from './jobs/routes.js';
+import type { Storage } from './storage/s3.js';
+import type { Providers } from './providers/index.js';
 
 export interface AppOptions {
   database: Database;
   redis: RedisClient;
+  storage: Storage;
+  providers: Providers;
+  audioUrlTtlSeconds?: number;
   logLevel?: string;
   authRateLimitPerMinute?: number;
   // Namespace for rate-limit counters in Redis. Tests use a random one so
@@ -51,6 +57,12 @@ export function buildApp(opts: AppOptions) {
   app.register(authRoutes, { ...deps, authRateLimitPerMinute: opts.authRateLimitPerMinute ?? 10 });
   app.register(keyRoutes, deps);
   app.register(billingRoutes, deps);
+  app.register(generationRoutes, {
+    ...deps,
+    storage: opts.storage,
+    providers: opts.providers,
+    urlTtlSeconds: opts.audioUrlTtlSeconds ?? 3600,
+  });
   if (opts.adminToken) app.register(adminRoutes, { db: database.db, adminToken: opts.adminToken });
 
   return app;

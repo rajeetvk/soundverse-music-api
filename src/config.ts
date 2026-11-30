@@ -18,6 +18,21 @@ const schema = z.object({
   S3_BUCKET: z.string().min(1),
   S3_ACCESS_KEY: z.string().min(1),
   S3_SECRET_KEY: z.string().min(1),
+  // The address browsers use to download audio. Signed URLs are signed for
+  // this host. Inside Docker the app reaches storage as http://rustfs:9000,
+  // but your browser needs http://localhost:9000.
+  S3_PUBLIC_ENDPOINT: z.url().optional(),
+  S3_REGION: z.string().default('us-east-1'),
+  AUDIO_URL_TTL_SECONDS: z.coerce.number().int().positive().default(3600),
+
+  // Generation workers
+  WORKER_CONCURRENCY: z.coerce.number().int().positive().default(4),
+  PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+  MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  // Which provider live keys use. Test keys always use the mock.
+  LIVE_PROVIDER: z.enum(['mock']).default('mock'),
+  MOCK_LATENCY_MS: z.coerce.number().int().nonnegative().default(3000),
+  MOCK_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0),
 });
 
 export type Config = z.infer<typeof schema>;

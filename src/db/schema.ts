@@ -11,6 +11,7 @@ import {
   boolean,
   primaryKey,
   uniqueIndex,
+  jsonb,
 } from 'drizzle-orm/pg-core';
 
 // Tables are defined here in TypeScript. `npm run db:generate` compares this
@@ -130,4 +131,70 @@ export const creditLedger = pgTable(
     check('credit_ledger_credits_nonzero', sql`${t.credits} <> 0`),
     check('credit_ledger_entry_type_check', sql`${t.entryType} in ('generation', 'refund', 'adjustment')`),
   ],
+);
+
+// Generation jobs. This table is also the queue: workers claim rows with
+// SELECT ... FOR UPDATE SKIP LOCKED (see src/jobs/queue.ts), so a job and its
+// queue entry can never disagree, and jobs survive any process restart.
+export const generations = pgTable(
+  'generations',
+  {
+    id: text('id').primaryKey(), // gen_<24 hex>
+    // Monotonic number for stable "newest first" pagination.
+    seq: bigserial('seq', { mode: 'number' }).notNull().unique(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    apiKeyId: uuid('api_key_id').references(() => apiKeys.id),
+    mode: text('mode', { enum: ['test', 'live'] }).notNull(),
+    status: text('status', { enum: ['queued', 'running', 'succeeded', 'failed', 'canceled'] }).notNull(),
+    prompt: text('prompt').notNull(),
+    durationSec: integer('duration_sec').notNull(),
+    license: text('license').notNull(),
+    instrumental: boolean('instrumental').notNull(),
+    metadata: jsonb('metadata').$type<Record<string, string>>().notNull().default({}),
+    creditsCharged: integer('credits_charged').notNull(),
+    // Which provider/model produced (or will produce) the audio. Recorded so a
+    // customer always knows what their license covers: no silent model swaps.
+    model: text('model').notNull(),
+    // Queue bookkeeping
+    attempts: integer('attempts').notNull().default(0),
+    runAfter: timestamp('run_after', { withTimezone: true }).notNull().defaultNow(),
+    // A running job's lease. If the worker dies, the lease runs out and another worker retakes the job.
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+    // Result
+    outputKey: text('output_key'),
+    outputDurationSec: text('output_duration_sec'),
+    outputFormat: text('output_format'),
+    errorCode: text('error_code'),
+    errorMessage: text('error_message'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('generations_account_seq_idx').on(t.accountId, t.seq),
+    // Fast lookup of "jobs ready to run" for the workers.
+    index('generations_queue_idx').on(t.status, t.runAfter),
+    check('generations_status_check', sql`${t.status} in ('queued', 'running', 'succeeded', 'failed', 'canceled')`),
+    check('generations_mode_check', sql`${t.mode} in ('test', 'live')`),
+  ],
+);
+
+// Remembers the response to each POST that carried an Idempotency-Key, so a
+// retry gets the same answer instead of creating (and billing) a second job.
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    key: text('key').notNull(),
+    // SHA-256 of the request body: reusing a key with a different body is an error.
+    requestHash: text('request_hash').notNull(),
+    responseStatus: integer('response_status').notNull(),
+    responseBody: jsonb('response_body').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.key] })],
 );
