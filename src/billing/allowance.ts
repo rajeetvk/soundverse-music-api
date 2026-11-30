@@ -50,7 +50,7 @@ export interface ChargeInput {
 // account run one after another, and each re-checks the condition against
 // the latest usage. A Starter account with 5 credits left that fires 10
 // requests at once gets exactly 5 successes.
-export async function chargeGeneration(db: DB, input: ChargeInput) {
+export async function chargeGeneration(db: DB | Tx, input: ChargeInput) {
   const plan = await getAccountPlan(db, input.accountId);
   assertPlanAllows(plan, input.mode, input.license);
   if (input.mode === 'test') return { credits: 0, overageCredits: 0 };
@@ -118,7 +118,7 @@ export async function chargeGeneration(db: DB, input: ChargeInput) {
 
 // Gives back the credits of a generation that failed or was canceled.
 // The refund goes to the period the charge was made in, and can happen once.
-export async function refundGeneration(db: DB, accountId: string, referenceId: string) {
+export async function refundGeneration(db: DB | Tx, accountId: string, referenceId: string) {
   try {
     return await db.transaction(async (tx) => {
       const [charge] = await tx

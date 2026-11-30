@@ -14,7 +14,7 @@ curl http://localhost:3000/health
 # {"status":"ok","db":"ok"}
 ```
 
-The app container applies database migrations on start. The storage console (RustFS) is at http://localhost:9001 (rustfsadmin / rustfsadmin).
+The app container applies database migrations on start, and the `worker` container runs generation jobs. The storage console (RustFS) is at http://localhost:9001 (rustfsadmin / rustfsadmin).
 
 ## Run the API on your machine (faster for development)
 
@@ -77,6 +77,28 @@ Plans live in the `plans` table (seeded by migration `0003`), so plans and an ac
 - Rate limits are per account (all keys share them), hourly and daily, counted in Redis. Responses carry `X-RateLimit-Limit-Hour`, `X-RateLimit-Remaining-Hour`, `X-RateLimit-Limit-Day`, `X-RateLimit-Remaining-Day`, plus `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` for the tightest window, and `Retry-After` on 429. Sign-up and login are limited per IP (`AUTH_RATE_LIMIT_PER_MINUTE`, default 10).
 - If Redis is down, requests are allowed without rate limiting, and `/health` reports `"status": "degraded"`.
 
+### Generations
+
+```bash
+curl -X POST http://localhost:3000/v1/generations \
+  -H "authorization: Bearer sk_test_..." -H "content-type: application/json" \
+  -H "idempotency-key: my-retry-key-1" \
+  -d '{"prompt":"uplifting acoustic pop for a travel vlog","duration_sec":30,"license":"royalty_free"}'
+# 202 {"id":"gen_...","status":"queued",...}
+
+curl http://localhost:3000/v1/generations/gen_... -H "authorization: Bearer sk_test_..."
+# when done: "status":"succeeded","output":{"audio_url":"http://localhost:9000/...","expires_at":"...","format":"wav"}
+```
+
+- `POST /v1/generations` returns `202` at once, `GET /v1/generations/{id}` gets status and result, `GET /v1/generations?status=&limit=&cursor=` lists jobs, and `POST /v1/generations/{id}/cancel` cancels.
+- States: `queued → running → succeeded | failed | canceled`.
+- **Parallel limit:** a request beyond the plan's parallel generations gets `429 rate_limit_error / parallel_limit_reached`. It is rejected, not queued.
+- **Credits** are charged when the job is created, and refunded automatically if it fails or is canceled.
+- **Idempotency-Key:** a retry with the same key and body returns the original response (`Idempotent-Replayed: true`), and never creates or bills a second job. The same key with a different body gets `422`.
+- **Worker:** a separate process (`node dist/worker.js`, the `worker` service in compose). The `generations` table is the queue. Workers claim jobs with `FOR UPDATE SKIP LOCKED` and hold a lease, so jobs survive worker restarts and several workers can run at once.
+- **Providers:** test keys always use the mock provider (configurable `MOCK_LATENCY_MS`, `MOCK_FAILURE_RATE`). Live keys use `LIVE_PROVIDER`, which is currently only `mock`. A real model is coming; see the status table.
+- **Audio** is stored in S3-compatible storage. `audio_url` is a signed URL that expires after `AUDIO_URL_TTL_SECONDS` (default 1 hour), and is re-signed on every read.
+
 ### Errors
 
 Every error has one shape, and its `request_id` matches the `x-request-id` response header:
@@ -89,10 +111,10 @@ Types: `invalid_request_error` (400/404/409), `authentication_error` (401), `bil
 
 ## Tests
 
-Tests run against a real Postgres (in a separate `soundverse_test` database that is created automatically) and Redis:
+Tests run against real Postgres (in a separate `soundverse_test` database that is created automatically), Redis and S3 storage (RustFS, bucket `audio-test`):
 
 ```bash
-docker compose up -d postgres redis
+docker compose up -d postgres redis rustfs
 npm test
 ```
 
@@ -122,7 +144,11 @@ src/
   billing/         plans, pricing, monthly allowance, ledger, usage routes
   admin/           plan changes (operator only)
   lib/rate-limit.ts, lib/redis.ts   Redis rate limiting
-  jobs/ providers/ webhooks/   coming next
+  jobs/            generations API, service, worker (Postgres queue with leases)
+  providers/       music provider interface + mock provider
+  storage/         S3 storage and signed URLs
+  worker.ts        worker process entry point
+  webhooks/        coming next
 drizzle/           generated SQL migrations
 test/              Vitest tests
 ```

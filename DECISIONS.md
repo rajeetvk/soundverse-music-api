@@ -55,3 +55,50 @@ The brief is deliberately incomplete in places. This file records each call that
 
 - The `plans` table holds every limit. `PATCH /v1/admin/accounts/{id}/plan` (behind `ADMIN_TOKEN`) changes an account's plan, and editing a `plans` row changes a plan's limits. Neither needs a deploy.
 - **Not built:** an admin UI, or an audit trail of plan changes (they are logged).
+
+## 10. At the parallel limit: reject, don't queue (scenarios 4 and 14)
+
+- **Options:** queue extra requests until a slot frees up, or reject them.
+- **Choice:** reject with `429 rate_limit_error / parallel_limit_reached` (the error the brief's example shows). No job is created and nothing is charged.
+- **Why:** a queued request would hold the customer's credits for an unknown wait, and the client couldn't tell "accepted" from "accepted but stuck". A 429 is honest and easy to retry.
+- **How it holds under concurrency:** job creation locks the account's row (`SELECT ... FOR UPDATE`), counts `queued + running` jobs, then inserts. Scenario 4 (Starter fires 20 at once) accepts exactly 3. With the lock removed, the same test accepts 10, which shows the lock is what does it.
+- Test-key jobs count toward the parallel limit too (limits apply to the account).
+- **Scenario 14 (polling a running job every second at the parallel limit):** polling never touches the parallel limit, credits or the job. Each poll is an ordinary request and counts toward the hourly and daily rate limits, like any other. At 1 poll per second, a Starter account (300 per hour) gets 429s with `Retry-After` after about 5 minutes. The jobs keep running and can be read again after the window. The docs recommend webhooks or polling with backoff.
+- **Would change if:** customers needed burst submission. Then I'd accept into a per-account waiting queue and charge only on start.
+
+## 11. Charge at creation, refund on failure or cancel
+
+- Credits are charged in the same transaction that creates the job, so an accepted job is always paid for, and the allowance check is atomic with the parallel check.
+- If the job fails (after retries) or is canceled, the credits are refunded in the same transaction that sets the final status. The ledger shows both entries.
+- **Trade-off:** credits are "in use" while a job runs. The alternative (charge on success) would let a customer start more jobs than they can pay for.
+
+## 12. The jobs table is the queue (Postgres, not pg-boss or Redis)
+
+- **Options:** pg-boss, BullMQ (Redis), or the `generations` table itself.
+- **Choice:** the table. A worker claims the oldest ready job with `UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED)` and sets a **lease** (provider timeout + 30 s).
+- **Why:** creating a job and queuing it are one row in one transaction, so they can never disagree (no "charged but never queued"). Jobs survive restarts because they're just rows. `SKIP LOCKED` lets many workers poll without taking the same job. A crashed worker's job is retaken when its lease runs out.
+- **Fencing:** every write a worker makes is conditioned on `status = 'running' AND attempts = <its attempt>`. If the job was canceled, or the lease expired and another worker took over, the late write changes nothing. A test breaks the fence and shows a canceled job flipping to succeeded.
+- **Would change if:** throughput reached thousands of jobs per second, where a dedicated queue would be cheaper.
+
+## 13. Provider failures and retries (scenario 7)
+
+- A timeout (`PROVIDER_TIMEOUT_MS`, enforced with `AbortSignal.timeout`) or a retryable error puts the job back in the queue with backoff (2 s, 4 s...), up to `MAX_ATTEMPTS` (3). After that the job is `failed` with `provider_timeout` or `provider_error`, and the credits are refunded.
+- A job interrupted by worker crashes more than `MAX_ATTEMPTS` times also fails and is refunded.
+- **No automatic fallback to a different model.** A different model can have different license terms. Every job records the `model` that produced it. Failover is a Should, and would need per-model license mapping first.
+
+## 14. Idempotency (scenario 6)
+
+- `Idempotency-Key` on `POST /v1/generations`, scoped per account. The key, a hash of the body, and the response are stored **in the same transaction** that creates the job.
+- A retry that arrives while the first request is still in its transaction waits on the key's row, then gets the same response (with `Idempotent-Replayed: true`). It never gets a second job. A later retry gets the same response too. The same key with a different body gets `422 idempotency_key_reused`.
+- Rejected requests (402, 403, 429) roll back, so their key is not stored, and a retry after the cause is fixed works.
+- The replay returns the original `202` body (status `queued`). Clients should then `GET` the job for its current state.
+- **Not done yet:** keys never expire (Stripe uses 24 h), and other POST endpoints don't accept the header yet.
+
+## 15. Audio storage and expiring URLs
+
+- Audio goes to private S3-compatible storage (`generations/<account>/<job>.<ext>`). `audio_url` is a presigned GET URL valid for `AUDIO_URL_TTL_SECONDS` (1 hour), signed fresh on every read.
+- URLs are signed for `S3_PUBLIC_ENDPOINT` (what a browser can reach), not the internal Docker hostname. A signature is only valid for the host it was made for.
+
+## 16. Test keys never call a paid model
+
+- Test keys always use the mock provider, whatever `LIVE_PROVIDER` says, and are never charged. The mock has configurable latency and failure rate, fails "halfway" (after half the latency), and returns a real WAV file.

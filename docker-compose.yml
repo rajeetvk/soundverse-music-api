@@ -42,7 +42,7 @@ services:
 
   app:
     build: .
-    environment:
+    environment: &app-env
       NODE_ENV: production
       PORT: 3000
       LOG_LEVEL: info
@@ -55,6 +55,7 @@ services:
       S3_BUCKET: audio
       S3_ACCESS_KEY: rustfsadmin
       S3_SECRET_KEY: rustfsadmin
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
     ports:
       - "3000:3000"
     depends_on:
@@ -64,6 +65,17 @@ services:
         condition: service_healthy
       rustfs:
         condition: service_started
+
+  # Runs generation jobs. Same image, different command. Scale with
+  # `docker compose up --scale worker=3`: workers share the queue safely.
+  worker:
+    build: .
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *app-env
+    depends_on:
+      app:
+        condition: service_started # the app runs the migrations on start
 
 volumes:
   pgdata:

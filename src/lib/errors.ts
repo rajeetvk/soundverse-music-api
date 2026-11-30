@@ -19,6 +19,7 @@ const TYPE_BY_STATUS: Record<number, ErrorType> = {
   403: 'permission_error',
   404: 'invalid_request_error',
   409: 'invalid_request_error',
+  422: 'invalid_request_error',
   429: 'rate_limit_error',
 };
 
