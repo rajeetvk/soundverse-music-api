@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
-import type { DB } from '../db/client.js';
-import { requireAuth } from '../auth/authenticate.js';
+import { requireAuth, type AuthDeps } from '../auth/authenticate.js';
 import { ApiError } from '../lib/errors.js';
 import { createApiKey, listApiKeys, revokeApiKey } from './service.js';
 import { createdKeySchema, errorSchema, modeSchema, publicKeySchema, scopeSchema } from './schemas.js';
 
-export const keyRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db }) => {
-  const auth = requireAuth(db, 'keys:manage');
+export const keyRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) => {
+  const { db } = deps;
+  const auth = requireAuth(deps, 'keys:manage');
 
   app.get(
     '/v1/keys',

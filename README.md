@@ -56,12 +56,25 @@ curl -X POST http://localhost:3000/v1/auth/login -H "content-type: application/j
 - A key can only create keys with scopes it already has. A test key cannot create a live key; the first live key comes from logging in with your password.
 - Revoked keys stop working immediately.
 
+### Plans, credits and rate limits
+
+| Plan | Credits on sign-up | Requests per minute | Concurrent jobs |
+| --- | --- | --- | --- |
+| free | 100 | 60 | 2 |
+| pro | 2000 | 600 | 10 |
+
+- `GET /v1/usage` shows your plan and credit balance. `GET /v1/usage/ledger` shows every credit change, newest first (`?limit=20&before=<id>` to page).
+- Credits are spent by live-mode generations (part 4). Test mode is free.
+- Every credit change is one transaction: a conditional balance update plus an append-only ledger row. The balance can't go below zero, even with many requests at once (see `test/credits.test.ts`). Postgres rejects any UPDATE, DELETE or TRUNCATE on `credit_ledger`.
+- Rate limits are counted per account in Redis. Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, and a 429 response also has `Retry-After`. Sign-up and login are limited per IP (`AUTH_RATE_LIMIT_PER_MINUTE`, default 10).
+- If Redis is down, requests are allowed without rate limiting, and `/health` reports `"status": "degraded"`.
+
 ## Tests
 
-Tests run against a real Postgres, in a separate `soundverse_test` database that is created automatically:
+Tests run against a real Postgres (in a separate `soundverse_test` database that is created automatically) and Redis:
 
 ```bash
-docker compose up -d postgres
+docker compose up -d postgres redis
 npm test
 ```
 
@@ -88,7 +101,9 @@ src/
   lib/errors.ts    one error format for the whole API
   auth/            sign-up, login, password hashing, API key check (requireAuth)
   keys/            key generation, scopes, key management routes
-  billing/ jobs/ providers/ webhooks/   coming next
+  billing/         plans, credit ledger, usage routes
+  lib/rate-limit.ts, lib/redis.ts   Redis rate limiting
+  jobs/ providers/ webhooks/   coming next
 drizzle/           generated SQL migrations
 test/              Vitest tests
 ```

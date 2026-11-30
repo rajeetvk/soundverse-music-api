@@ -10,6 +10,7 @@ const schema = z.object({
 
   DATABASE_URL: z.url(),
   REDIS_URL: z.url(),
+  AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(10),
 
   S3_ENDPOINT: z.url(),
   S3_BUCKET: z.string().min(1),

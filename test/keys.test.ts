@@ -1,12 +1,9 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { bearer, createTestApp, createTestDatabase, uniqueEmail } from './helpers.js';
+import { bearer, createTestContext, uniqueEmail } from './helpers.js';
 
-const database = createTestDatabase();
-const app = createTestApp(database);
-afterAll(async () => {
-  await app.close();
-  await database.close();
-});
+const ctx = await createTestContext();
+const { app, database } = ctx;
+afterAll(() => ctx.close());
 
 // Signs up a fresh account and returns its full-access test key.
 async function signUp() {

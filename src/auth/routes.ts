@@ -1,14 +1,15 @@
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
-import type { DB } from '../db/client.js';
 import { accounts } from '../db/schema.js';
 import { ApiError } from '../lib/errors.js';
 import { SCOPES } from '../keys/scopes.js';
 import { createApiKey } from '../keys/service.js';
 import { createdKeySchema, errorSchema, modeSchema, scopeSchema } from '../keys/schemas.js';
 import { hashPassword, verifyPassword } from './password.js';
-import { requireAuth } from './authenticate.js';
+import { limitByIp, requireAuth, type AuthDeps } from './authenticate.js';
+import { PLANS } from '../billing/plans.js';
+import { grantCredits } from '../billing/credits.js';
 
 const credentials = z.object({
   email: z.email().transform((e) => e.toLowerCase()),
@@ -21,11 +22,20 @@ const accountSchema = z.object({ id: z.uuid(), email: z.string(), createdAt: z.s
 // either way and doesn't reveal which emails have accounts.
 const DUMMY_HASH = await hashPassword('not-a-real-password');
 
-export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db }) => {
+export interface AuthRouteOptions extends AuthDeps {
+  // Max sign-up/login attempts per IP per minute.
+  authRateLimitPerMinute: number;
+}
+
+export const authRoutes: FastifyPluginAsyncZod<AuthRouteOptions> = async (app, opts) => {
+  const { db, limiter } = opts;
+  const ipLimit = limitByIp(limiter, 'auth', opts.authRateLimitPerMinute);
+
   // Sign up. Returns the new account plus a first test key with every scope.
   app.post(
     '/v1/accounts',
     {
+      preHandler: ipLimit,
       schema: {
         body: credentials,
         response: { 201: z.object({ account: accountSchema, apiKey: createdKeySchema }), 409: errorSchema },
@@ -53,6 +63,8 @@ export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db })
           mode: 'test',
           scopes: SCOPES,
         });
+        // Starting credits from the plan, recorded in the ledger like any other change.
+        await grantCredits(tx, account.id, PLANS[account.plan].monthlyCredits, 'plan_grant', 'signup');
         return { account, apiKey };
       });
 
@@ -69,6 +81,7 @@ export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db })
   app.post(
     '/v1/auth/login',
     {
+      preHandler: ipLimit,
       schema: {
         body: credentials.extend({ mode: modeSchema.default('test') }),
         response: { 200: z.object({ apiKey: createdKeySchema }), 401: errorSchema },
@@ -94,7 +107,7 @@ export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db })
   app.get(
     '/v1/me',
     {
-      preHandler: requireAuth(db),
+      preHandler: requireAuth(opts),
       schema: {
         response: {
           200: z.object({

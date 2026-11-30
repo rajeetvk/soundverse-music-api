@@ -1,17 +1,52 @@
 import { randomUUID } from 'node:crypto';
-import { buildApp } from '../src/app.js';
+import { buildApp, type AppOptions } from '../src/app.js';
 import { createDb, type Database } from '../src/db/client.js';
+import { createRedis, type RedisClient } from '../src/lib/redis.js';
 
-// Tests need Postgres running: `docker compose up -d postgres`
+// Tests need Postgres and Redis running: `docker compose up -d postgres redis`
 export const TEST_DATABASE_URL =
   process.env.TEST_DATABASE_URL ?? 'postgres://soundverse:soundverse@localhost:5432/soundverse_test';
+export const TEST_REDIS_URL = process.env.TEST_REDIS_URL ?? 'redis://localhost:6379';
 
 export function createTestDatabase(): Database {
   return createDb(TEST_DATABASE_URL);
 }
 
-export function createTestApp(database: Database) {
-  return buildApp({ database, logLevel: 'silent' });
+export async function createTestRedis(): Promise<RedisClient> {
+  const redis = createRedis(TEST_REDIS_URL);
+  await redis.connect();
+  return redis;
+}
+
+export function createTestApp(database: Database, redis: RedisClient, overrides: Partial<AppOptions> = {}) {
+  return buildApp({
+    database,
+    redis,
+    logLevel: 'silent',
+    // Many tests sign up from the same IP, so the sign-up limit is high here
+    // (rate-limit.test.ts tests it with a low one).
+    authRateLimitPerMinute: 10_000,
+    // Fresh counters for every app, so tests never affect each other's limits.
+    rateLimitPrefix: `test-${randomUUID()}`,
+    ...overrides,
+  });
+}
+
+// One database, Redis and app for a whole test file.
+export async function createTestContext(overrides: Partial<AppOptions> = {}) {
+  const database = createTestDatabase();
+  const redis = await createTestRedis();
+  const app = createTestApp(database, redis, overrides);
+  return {
+    database,
+    redis,
+    app,
+    async close() {
+      await app.close();
+      await database.close();
+      redis.disconnect();
+    },
+  };
 }
 
 // Every test signs up with its own random email, so tests never collide

@@ -2,14 +2,11 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { apiKeys } from '../src/db/schema.js';
 import { SCOPES } from '../src/keys/scopes.js';
-import { bearer, createTestApp, createTestDatabase, uniqueEmail } from './helpers.js';
+import { bearer, createTestContext, uniqueEmail } from './helpers.js';
 
-const database = createTestDatabase();
-const app = createTestApp(database);
-afterAll(async () => {
-  await app.close();
-  await database.close();
-});
+const ctx = await createTestContext();
+const { app, database } = ctx;
+afterAll(() => ctx.close());
 
 describe('sign up and log in', () => {
   it('creates an account and returns a test key with every scope', async () => {
