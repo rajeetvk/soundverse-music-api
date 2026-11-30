@@ -4,7 +4,7 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 import type { Database } from './db/client.js';
 import type { RedisClient } from './lib/redis.js';
 import { createRateLimiter } from './lib/rate-limit.js';
-import { errorHandler, notFoundHandler } from './lib/errors.js';
+import { ApiError, errorHandler, notFoundHandler } from './lib/errors.js';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './auth/routes.js';
 import { keyRoutes } from './keys/routes.js';
@@ -59,6 +59,23 @@ export function buildApp(opts: AppOptions) {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(errorHandler);
+
+  // Request bodies are JSON. Two tweaks so clients that send an EMPTY body
+  // don't get refused (many POSTs here have no required body, e.g. rotate):
+  //   - an empty body labelled application/json counts as "no body"
+  //   - an empty body with any other label too (PowerShell's Invoke-RestMethod
+  //     labels it application/x-www-form-urlencoded). A non-empty body that
+  //     isn't JSON still gets 415.
+  const defaultJson = app.getDefaultJsonParser('error', 'error'); // also blocks __proto__ tricks
+  app.removeContentTypeParser(['application/json', 'text/plain']); // text/plain goes to the '*' rule below
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, raw, done) => {
+    if (raw === '') return done(null, null);
+    return defaultJson(req, raw as string, done);
+  });
+  app.addContentTypeParser('*', { parseAs: 'string' }, (_req, raw, done) => {
+    if (raw === '') return done(null, null);
+    done(new ApiError(415, 'unsupported_media_type', 'Send the request body as JSON with Content-Type: application/json'), undefined);
+  });
   app.setNotFoundHandler(notFoundHandler);
 
   const deps = { db: database.db, limiter: createRateLimiter(redis, opts.rateLimitPrefix) };

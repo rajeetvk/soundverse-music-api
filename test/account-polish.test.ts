@@ -166,6 +166,31 @@ describe('scenario 3: key rotation without failed requests', () => {
     expect(res.json().old_key.expires_at).not.toBeNull();
   });
 
+  it("works with PowerShell's empty body labelled as a form, or an empty JSON body", async () => {
+    for (const contentType of ['application/x-www-form-urlencoded', 'application/json']) {
+      const { key } = await signUp(app);
+      const res = await app.inject({
+        method: 'POST',
+        url: `/v1/keys/${await keyIdOf(key)}/rotate`,
+        headers: { ...bearer(key), 'content-type': contentType },
+        payload: '',
+      });
+      expect(res.statusCode, contentType).toBe(200);
+    }
+  });
+
+  it('a non-empty body that is not JSON gets 415 in the usual error shape', async () => {
+    const { key } = await signUp(app);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/keys',
+      headers: { ...bearer(key), 'content-type': 'text/plain' },
+      payload: 'name=ci',
+    });
+    expect(res.statusCode).toBe(415);
+    expect(res.json().error).toMatchObject({ type: 'invalid_request_error', code: 'unsupported_media_type' });
+  });
+
   it('expires_in_seconds: 0 stops the old key at once (for a leaked key)', async () => {
     const { key } = await signUp(app);
     const res = await rotate(key, await keyIdOf(key), { expires_in_seconds: 0 });

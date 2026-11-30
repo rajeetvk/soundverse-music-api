@@ -107,7 +107,9 @@ An end-to-end run caught what the unit tests can't:
 
 28. **Rotation rejected a request with no body.** `curl -X POST .../rotate` with nothing else got `400 validation_error: expected object, received null`. With no body, Fastify passes `null`, and Zod's `.default()` only fills in `undefined`. Every test sent `{}`, so all of them passed. *Caught by:* the end-to-end run with real curl. *Fix:* treat `null` as `{}`, plus a test that sends no body. Putting the old code back makes that test fail.
 
-29. **My test database disappeared mid-part.** The cloud sandbox was recycled, so Postgres, Redis and the fake S3 had to be set up again. Not a code bug, but it's why "it passed earlier" is never evidence. Every claim in this file comes from a run after the last change.
+29. **PowerShell couldn't rotate a key.** `Invoke-RestMethod -Method Post` with no body labels the empty body `application/x-www-form-urlencoded`, and Fastify refused it with `415 Unsupported Media Type`. This is a second version of #28: my tests and my curl run both sent JSON or no label at all. *Caught by:* me, running the explainer's steps on Windows. *Fix:* an empty body is accepted under any label (and an empty `application/json` body too). A non-empty body that isn't JSON still gets `415`, now with code `unsupported_media_type` in the normal error shape. Tests send exactly what PowerShell sends, and they fail without the fix.
+
+30. **My test database disappeared mid-part.** The cloud sandbox was recycled, so Postgres, Redis and the fake S3 had to be set up again. Not a code bug, but it's why "it passed earlier" is never evidence. Every claim in this file comes from a run after the last change.
 
 How the new tests were checked (by breaking the code on purpose; each one failed the test named):
 - Without the row lock in rotation, "two rotations at once" made two replacement keys.
