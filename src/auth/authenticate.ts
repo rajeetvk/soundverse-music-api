@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { DB } from '../db/client.js';
 import { accounts, apiKeys, plans } from '../db/schema.js';
@@ -44,9 +44,16 @@ export function requireAuth({ db, limiter }: AuthDeps, scope?: Scope) {
       .from(apiKeys)
       .innerJoin(accounts, eq(accounts.id, apiKeys.accountId))
       .innerJoin(plans, eq(plans.id, accounts.planId))
-      .where(and(eq(apiKeys.keyHash, hashApiKey(key)), isNull(apiKeys.revokedAt)));
+      .where(
+        and(
+          eq(apiKeys.keyHash, hashApiKey(key)),
+          isNull(apiKeys.revokedAt),
+          // A rotated key works until its grace period ends, then stops by itself.
+          or(isNull(apiKeys.expiresAt), gt(apiKeys.expiresAt, sql`now()`)),
+        ),
+      );
     if (!row) {
-      throw new ApiError(401, 'unauthorized', 'Invalid or revoked API key');
+      throw new ApiError(401, 'unauthorized', 'Invalid, revoked or expired API key');
     }
 
     // Rate limit per account (not per key), so creating more keys doesn't

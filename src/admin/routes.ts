@@ -5,6 +5,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type { DB } from '../db/client.js';
 import { accounts, plans } from '../db/schema.js';
 import { ApiError } from '../lib/errors.js';
+import { recordAudit, requestActor } from '../audit/log.js';
 
 // Operator-only endpoint to change an account's plan without a deploy.
 // Protected by ADMIN_TOKEN (sent as "x-admin-token"). If ADMIN_TOKEN is not
@@ -31,12 +32,25 @@ export const adminRoutes: FastifyPluginAsyncZod<{ db: DB; adminToken: string }> 
       const [plan] = await db.select().from(plans).where(eq(plans.id, request.body.plan));
       if (!plan) throw new ApiError(400, 'unknown_plan', `No plan called "${request.body.plan}"`);
 
-      const [row] = await db
-        .update(accounts)
-        .set({ planId: plan.id })
-        .where(eq(accounts.id, request.params.id))
-        .returning({ id: accounts.id });
-      if (!row) throw new ApiError(404, 'not_found', 'Account not found');
+      const row = await db.transaction(async (tx) => {
+        const [before] = await tx
+          .select({ planId: accounts.planId })
+          .from(accounts)
+          .where(eq(accounts.id, request.params.id))
+          .for('update');
+        if (!before) throw new ApiError(404, 'not_found', 'Account not found');
+        const [updated] = await tx
+          .update(accounts)
+          .set({ planId: plan.id })
+          .where(eq(accounts.id, request.params.id))
+          .returning({ id: accounts.id });
+        await recordAudit(
+          tx,
+          { accountId: updated!.id, action: 'account.plan_changed', targetId: updated!.id, details: { from: before.planId, to: plan.id } },
+          requestActor(request, 'admin'),
+        );
+        return updated!;
+      });
 
       request.log.info({ accountId: row.id, plan: plan.id }, 'plan changed by admin');
       return { account_id: row.id, plan: plan.id };

@@ -3,7 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { creditLedger, usagePeriods } from '../src/db/schema.js';
 import { chargeGeneration, getUsage, periodOf, refundGeneration, type ChargeInput } from '../src/billing/allowance.js';
 import { creditsFor } from '../src/billing/pricing.js';
-import { bearer, createTestContext, setPlan, signUp, TEST_ADMIN_TOKEN } from './helpers.js';
+import { bearer, createTestContext, setPlan, signUp, TEST_ADMIN_TOKEN, verifyEmail } from './helpers.js';
 
 const ctx = await createTestContext();
 const { app, database } = ctx;
@@ -24,6 +24,7 @@ const charge = (accountId: string, input: Partial<ChargeInput> = {}) =>
 async function accountOn(planId: string) {
   const acc = await signUp(app);
   await setPlan(database, acc.accountId, planId);
+  await verifyEmail(database, acc.accountId);
   return acc;
 }
 
@@ -243,8 +244,10 @@ describe('ledger', () => {
   it('the database refuses to edit or delete ledger entries', async () => {
     const { accountId } = await accountOn('starter');
     await charge(accountId);
-    await expect(db.update(creditLedger).set({ credits: 1000 }).where(eq(creditLedger.accountId, accountId))).rejects.toThrow();
-    await expect(db.delete(creditLedger).where(eq(creditLedger.accountId, accountId))).rejects.toThrow();
+    // Check it's the trigger that refuses, not some other error.
+    const blocked = { cause: { message: expect.stringMatching(/credit_ledger is append-only/) } };
+    await expect(db.update(creditLedger).set({ credits: 1000 }).where(eq(creditLedger.accountId, accountId))).rejects.toMatchObject(blocked);
+    await expect(db.delete(creditLedger).where(eq(creditLedger.accountId, accountId))).rejects.toMatchObject(blocked);
     await expectLedgerMatchesUsage(accountId);
   });
 });

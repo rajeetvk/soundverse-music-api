@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { bearer, createTestContext, setPlan, uniqueEmail } from './helpers.js';
+import { bearer, createTestContext, setPlan, uniqueEmail, verifyEmail } from './helpers.js';
 
 const ctx = await createTestContext();
 const { app, database } = ctx;
@@ -12,7 +12,7 @@ async function signUp() {
     url: '/v1/accounts',
     payload: { email: uniqueEmail(), password: 'correct-horse' },
   });
-  return res.json().apiKey as { id: string; key: string };
+  return res.json().api_key as { id: string; key: string };
 }
 
 async function createKey(key: string, payload: object) {
@@ -89,13 +89,14 @@ describe('API key management', () => {
     const email = uniqueEmail();
     const signup = await app.inject({ method: 'POST', url: '/v1/accounts', payload: { email, password: 'correct-horse' } });
     await setPlan(database, signup.json().account.id, 'starter'); // Sandbox is test keys only
+    await verifyEmail(database, signup.json().account.id); // and live keys need a verified email
 
     const login = await app.inject({
       method: 'POST',
       url: '/v1/auth/login',
       payload: { email, password: 'correct-horse', mode: 'live' },
     });
-    const liveKey = login.json().apiKey;
+    const liveKey = login.json().api_key;
     expect(liveKey.key).toMatch(/^sk_live_/);
 
     const res = await createKey(liveKey.key, { name: 'prod server', mode: 'live' });

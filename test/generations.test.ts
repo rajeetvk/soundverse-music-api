@@ -5,7 +5,7 @@ import { getUsage } from '../src/billing/allowance.js';
 import { createMockProvider } from '../src/providers/mock.js';
 import { createProviders } from '../src/providers/index.js';
 import { claimNextJob, processNextJob } from '../src/jobs/worker.js';
-import { bearer, createTestContext, setPlan, signUp } from './helpers.js';
+import { bearer, createTestContext, setPlan, signUp, verifyEmail } from './helpers.js';
 import { createTestStorage } from './helpers.js';
 
 const ctx = await createTestContext();
@@ -24,12 +24,13 @@ const get = (key: string, id: string) => app.inject({ method: 'GET', url: `/v1/g
 async function liveAccount(planId: 'starter' | 'growth') {
   const acc = await signUp(app);
   await setPlan(database, acc.accountId, planId);
+  await verifyEmail(database, acc.accountId);
   const login = await app.inject({
     method: 'POST',
     url: '/v1/auth/login',
     payload: { email: acc.email, password: 'correct-horse', mode: 'live' },
   });
-  return { ...acc, liveKey: login.json().apiKey.key as string };
+  return { ...acc, liveKey: login.json().api_key.key as string };
 }
 
 // Run the worker until no job for this account is waiting. Other test files

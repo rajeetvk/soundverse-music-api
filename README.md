@@ -43,10 +43,22 @@ curl -X POST http://localhost:3000/v1/keys -H "authorization: Bearer sk_test_...
 curl http://localhost:3000/v1/keys -H "authorization: Bearer sk_test_..."
 curl -X DELETE http://localhost:3000/v1/keys/<key id> -H "authorization: Bearer sk_test_..."
 
-# 4. Get a live key (requires your password)
+# 4. Verify your email: the link is printed in the server log
+#    (docker compose logs app | grep verify-email), then open it in a browser.
+
+# 5. Get a live key (needs a paid plan and a verified email, plus your password)
 curl -X POST http://localhost:3000/v1/auth/login -H "content-type: application/json" \
   -d '{"email":"you@example.com","password":"a-long-password","mode":"live"}'
+
+# 6. Rotate a key: you get a new one, and the old one keeps working for 24 hours
+curl -X POST http://localhost:3000/v1/keys/<key id>/rotate -H "authorization: Bearer sk_test_..."
 ```
+
+### Accounts
+
+- Sign-up (`POST /v1/accounts`) returns the account and a first test key with every scope, so you can call the API straight away.
+- **Email verification:** a one-time link (valid 24 hours) is "emailed" by printing it to the server log, as the brief allows. Open it, or `GET /v1/auth/verify-email?token=...`. **Test keys work without verifying. Live keys need a verified email.** `POST /v1/auth/resend-verification {"email": ...}` sends a new link, and always answers the same, so it can't reveal which emails are registered.
+- `GET /v1/me` shows the account (including `email_verified` and `plan`) and the key in use.
 
 ### API keys
 
@@ -55,6 +67,18 @@ curl -X POST http://localhost:3000/v1/auth/login -H "content-type: application/j
 - Scopes: `generations:write`, `generations:read`, `usage:read`, `webhooks:manage`, `keys:manage`.
 - A key can only create keys with scopes it already has. A test key cannot create a live key; the first live key comes from logging in with your password.
 - Revoked keys stop working immediately.
+- **Rotation (scenario 3):** `POST /v1/keys/{id}/rotate` returns `new_key` (the secret, shown once) and `old_key`. The old key keeps working until `old_key.expires_at`, which is 24 hours by default; set it with `{"expires_in_seconds": N}`, up to 7 days. Deploy the new key in that window and no request ever fails. `{"expires_in_seconds": 0}` stops the old key at once, for a leaked key. A key can be rotated once (a second try is `409 key_already_rotated`); after that, rotate the new key.
+- **Audit log:** `GET /v1/audit_events` (scope `keys:manage`) lists who created, rotated or revoked which key, and also logins, email verification, plan changes and webhook endpoint changes. Each entry has the acting key, IP and request id, newest first, paginated with `?cursor=`. Postgres rejects any UPDATE, DELETE or TRUNCATE on it.
+
+### Idempotency
+
+Every authenticated `POST` accepts an `Idempotency-Key` header: `/v1/generations`, `/v1/generations/{id}/cancel`, `/v1/keys`, `/v1/keys/{id}/rotate` and `/v1/webhook_endpoints`.
+- A retry with the same key returns the first response, with `Idempotent-Replayed: true`, and does nothing again. That holds even when the retry arrives while the first request is still running.
+- The same key with a different method, path or body gets `422 idempotency_key_reused`.
+- Keys are remembered for 24 hours.
+- If the first request failed, nothing was saved, and a retry runs normally.
+- **Secrets are never stored, not even for this.** A replayed key creation or rotation returns the key's id with `"key": null`, and a replayed webhook endpoint has `"secret": null`. If you lost the secret, revoke that key and create another.
+- Sign-up and login don't take the header. A repeated sign-up gets `409 email_taken`, and a repeated login just creates another key.
 
 ### Plans, allowance and rate limits
 
@@ -94,7 +118,7 @@ curl http://localhost:3000/v1/generations/gen_... -H "authorization: Bearer sk_t
 - States: `queued → running → succeeded | failed | canceled`.
 - **Parallel limit:** a request beyond the plan's parallel generations gets `429 rate_limit_error / parallel_limit_reached`. It is rejected, not queued.
 - **Credits** are charged when the job is created, and refunded automatically if it fails or is canceled.
-- **Idempotency-Key:** a retry with the same key and body returns the original response (`Idempotent-Replayed: true`), and never creates or bills a second job. The same key with a different body gets `422`.
+- **Idempotency-Key:** a retry with the same key and body returns the original response, and never creates or bills a second job. See [Idempotency](#idempotency).
 - **Worker:** a separate process (`node dist/worker.js`, the `worker` service in compose). The `generations` table is the queue. Workers claim jobs with `FOR UPDATE SKIP LOCKED` and hold a lease, so jobs survive worker restarts and several workers can run at once.
 - **Providers:** test keys always use the mock provider (configurable `MOCK_LATENCY_MS`, `MOCK_FAILURE_RATE`). Live keys use `LIVE_PROVIDER`, which is currently only `mock`. A real model is coming; see the status table.
 - **Audio** is stored in S3-compatible storage. `audio_url` is a signed URL that expires after `AUDIO_URL_TTL_SECONDS` (default 1 hour), and is re-signed on every read.
@@ -165,7 +189,7 @@ src/
   routes/health.ts GET /health
   db/              Drizzle schema, connection, migration runner
   lib/errors.ts    one error format for the whole API
-  auth/            sign-up, login, password hashing, API key check (requireAuth)
+  auth/            sign-up, login, email verification, password hashing, API key check (requireAuth)
   keys/            key generation, scopes, key management routes
   billing/         plans, pricing, monthly allowance, ledger, usage routes
   admin/           plan changes (operator only)
@@ -176,6 +200,9 @@ src/
   worker.ts        worker process entry point (jobs + webhook sender)
   lib/loops.ts     the polling loop both workers use
   webhooks/        endpoints API, SSRF guard (url-guard.ts), signing, outbox + sender
+  audit/           audit log: recordAudit() and GET /v1/audit_events
+  lib/idempotency.ts  Idempotency-Key handling shared by every POST
+  lib/housekeeping.ts hourly clean-up of expired idempotency keys and tokens
 drizzle/           generated SQL migrations
 examples/          webhook-receiver.ts: verifies signatures, ignores duplicates
 test/              Vitest tests

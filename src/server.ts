@@ -24,6 +24,7 @@ const app = buildApp({
   logLevel: config.LOG_LEVEL,
   authRateLimitPerMinute: config.AUTH_RATE_LIMIT_PER_MINUTE,
   adminToken: config.ADMIN_TOKEN,
+  publicBaseUrl: config.PUBLIC_BASE_URL,
   urlGuard: createUrlGuard({ allowPrivate: config.WEBHOOK_ALLOW_PRIVATE_URLS }),
 });
 

@@ -50,7 +50,7 @@ Found in the self-review after part 2 was done (all fixed, each with a test):
     - **Credits:** credits must be priced per license (1, 6 or 14) times each started 60 seconds. The allowance must reset monthly with no rollover. Starter hard-stops and Growth allows billed overage. We had one flat balance granted once at sign-up.
     - **Sandbox:** it is "test keys only". Nothing enforced that.
     - **Errors:** every error must be `{error: {type, code, message, request_id}}`. Ours had no `type` and no `request_id`.
-    - **Musts from parts 1 and 2 that were missed:** email verification, a minimal dashboard, key rotation, and the audit log ("should"). These are now on the plan for later parts. They are listed under known gaps until they're built.
+    - **Musts from parts 1 and 2 that were missed:** email verification, a minimal dashboard, key rotation, and the audit log ("should"). Email verification, key rotation and the audit log were built in part 6; the dashboard comes in part 8.
 
     *Fix:* part 3 was rebuilt against the brief, and its acceptance scenarios 5, 12 and 13 are tests (see `DECISIONS.md` for the behaviour chosen in each). *Lesson:* read the source document, not a summary, and check every requirement off against it before calling a part done.
 
@@ -97,21 +97,41 @@ An end-to-end run caught what the unit tests can't:
 - The worker logged "will retry in 30 s", and the second attempt arrived and verified.
 - A forged signature got `400`.
 
+### Part 6: email verification, rotation, audit log, idempotency everywhere
+
+25. **The public API mixed two naming styles for three parts.** Key and account responses used camelCase (`apiKey`, `createdAt`), while everything built later used snake_case (`created_at`, `credits_charged`). Nobody noticed because each part's tests only checked their own part. *Caught by:* self-review while adding `expires_at` to keys. *Fix:* all snake_case, before the OpenAPI spec is written (DECISIONS #26).
+
+26. **Idempotency would have stored API key secrets in the database.** Extending the Idempotency-Key code to `POST /v1/keys` the obvious way saves the response body for replays, and that body contains the full key. That breaks scenario 1 ("never retrievable... from the database") through a side door. *Caught by:* the assistant while designing the shared helper. *Fix:* a `redact` step before saving, and tests that search the `idempotency_keys` rows for the secret. Removing the redaction makes them fail.
+
+27. **The ledger's append-only test would pass for any error.** `rejects.toThrow()` with no message only checks that *something* failed: a typo in the column name would pass too. *Caught by:* the new audit-log test failing on the same pattern, because Drizzle wraps Postgres's message. *Fix:* both tests now check the trigger's own message (`... is append-only`).
+
+28. **Rotation rejected a request with no body.** `curl -X POST .../rotate` with nothing else got `400 validation_error: expected object, received null`. With no body, Fastify passes `null`, and Zod's `.default()` only fills in `undefined`. Every test sent `{}`, so all of them passed. *Caught by:* the end-to-end run with real curl. *Fix:* treat `null` as `{}`, plus a test that sends no body. Putting the old code back makes that test fail.
+
+29. **PowerShell couldn't rotate a key.** `Invoke-RestMethod -Method Post` with no body labels the empty body `application/x-www-form-urlencoded`, and Fastify refused it with `415 Unsupported Media Type`. This is a second version of #28: my tests and my curl run both sent JSON or no label at all. *Caught by:* me, running the explainer's steps on Windows. *Fix:* an empty body is accepted under any label (and an empty `application/json` body too). A non-empty body that isn't JSON still gets `415`, now with code `unsupported_media_type` in the normal error shape. Tests send exactly what PowerShell sends, and they fail without the fix.
+
+30. **My test database disappeared mid-part.** The cloud sandbox was recycled, so Postgres, Redis and the fake S3 had to be set up again. Not a code bug, but it's why "it passed earlier" is never evidence. Every claim in this file comes from a run after the last change.
+
+How the new tests were checked (by breaking the code on purpose; each one failed the test named):
+- Without the row lock in rotation, "two rotations at once" made two replacement keys.
+- Without the `expires_at` check in authentication, the old key kept working after the grace period.
+- Without the secret redaction, "the secret is never stored" failed.
+- Without `used_at IS NULL`, a verification link worked twice.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
 
-- **No email verification.** Anyone can sign up with any email address.
+- **Verification emails go to the log, not a mailbox** (allowed by the brief). There's no per-address limit on resends beyond the per-IP limit, so someone could ask for many links to a victim's address. That only matters once real email is wired up.
 - **`last_used_at` is written on every authenticated request.** That's fine at this scale. At high traffic it should be throttled, for example to once a minute per key.
 - **`request.auth` is typed as always present**, even on routes without `requireAuth`. It's safe today because only protected routes read it.
 - **No limit on keys per account.** Each login creates a new key.
-- **Not built yet (brief Musts, planned for later parts):** a real music model for live keys (needs a provider API key; live keys use the mock and say so in `model`), email verification, a minimal dashboard, key rotation (scenario 3), and the audit log (a Should).
+- **Not built yet (brief Musts, planned for later parts):** a real music model for live keys (needs a provider API key; live keys use the mock and say so in `model`), and a minimal dashboard.
 - **Overage is recorded but not invoiced.** `overage_credits` per period is what finance would bill. There's no price per overage credit and no Stripe yet.
 - **Requests with invalid keys aren't rate limited.** The limit is per account, and an invalid key has no account. A flood of bad keys still costs one indexed database lookup each. A per-IP limit on failed auth would close this.
 - **Rate-limit windows can allow a short burst of up to 2x the limit.** That's 60 requests at the end of one window plus 60 at the start of the next. A sliding window or token bucket would smooth this out.
 - **The client IP comes from the connection.** Behind a load balancer, Fastify's `trustProxy` must be enabled, or every user shares one IP for the sign-up/login limit.
 - **Rate limiting fails open.** If Redis is down, limits aren't enforced. This is a deliberate trade-off (availability over strictness), and `/health` reports `degraded`.
-- **Idempotency-Key is only on `POST /v1/generations`**, and stored keys never expire. `POST /v1/webhook_endpoints` doesn't accept it yet.
+- **Sign-up and login don't take an Idempotency-Key** (see DECISIONS #25).
 - **Webhook secrets are stored in plain text.** We need the secret itself to sign deliveries, so it can't be hashed like an API key. Encrypting it with a key from the environment would protect it against a database leak alone.
 - **Slow webhook receivers can delay other accounts' webhooks.** Each send can take up to 10 s, and the sender has 2 loops by default. Ten endpoints that never answer could hold up everyone's deliveries. A per-endpoint concurrency cap, or a shorter timeout after repeated failures, would fix this.
 - **Webhook delivery is at least once.** A receiver must dedupe on the event id. See DECISIONS #17.

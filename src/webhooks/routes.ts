@@ -7,6 +7,8 @@ import { accounts, webhookDeliveries, webhookEndpoints, webhookEvents } from '..
 import { ApiError } from '../lib/errors.js';
 import { errorSchema } from '../keys/schemas.js';
 import { EVENT_TYPES } from './events.js';
+import { keyActor, recordAudit } from '../audit/log.js';
+import { idempotencyHeader, sendOutcome, withIdempotency } from '../lib/idempotency.js';
 import { generateWebhookSecret } from './signature.js';
 import type { UrlGuard } from './url-guard.js';
 
@@ -65,40 +67,52 @@ export const webhookRoutes: FastifyPluginAsyncZod<AuthDeps & { guard: UrlGuard }
             .default([...EVENT_TYPES]),
           description: z.string().max(200).optional(),
         }),
-        response: { 201: endpointSchema.extend({ secret: z.string() }), 409: errorSchema, 422: errorSchema },
+        headers: idempotencyHeader,
+        response: { 201: endpointSchema.extend({ secret: z.string().nullable() }), 409: errorSchema, 422: errorSchema },
       },
     },
     async (request, reply) => {
       const { accountId, mode } = request.auth;
       const url = await guard.assertSafeUrl(request.body.url); // 422 for 169.254.169.254 and friends
 
-      const endpoint = await db.transaction(async (tx) => {
-        // Lock the account row so two concurrent requests can't both see
-        // "9 endpoints" and both add a 10th and 11th.
-        await tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, accountId)).for('update');
-        const [{ n }] = await tx
-          .select({ n: count() })
-          .from(webhookEndpoints)
-          .where(and(eq(webhookEndpoints.accountId, accountId), isNull(webhookEndpoints.deletedAt)));
-        if (n >= MAX_ENDPOINTS_PER_ACCOUNT) {
-          throw new ApiError(409, 'webhook_endpoint_limit', `An account can have at most ${MAX_ENDPOINTS_PER_ACCOUNT} webhook endpoints`);
-        }
-        const [created] = await tx
-          .insert(webhookEndpoints)
-          .values({
-            id: `we_${randomBytes(12).toString('hex')}`,
-            accountId,
-            mode,
-            url: url.toString(),
-            events: request.body.events,
-            description: request.body.description ?? null,
-            secret: generateWebhookSecret(),
-          })
-          .returning();
-        return created;
-      });
-      // The secret is in this response and never again (like API keys).
-      return reply.code(201).send({ ...toPublicEndpoint(endpoint), secret: endpoint.secret });
+      const outcome = await withIdempotency(
+        db,
+        request,
+        async (tx) => {
+          // Lock the account row so two concurrent requests can't both see
+          // "9 endpoints" and both add a 10th and 11th.
+          await tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, accountId)).for('update');
+          const [{ n }] = await tx
+            .select({ n: count() })
+            .from(webhookEndpoints)
+            .where(and(eq(webhookEndpoints.accountId, accountId), isNull(webhookEndpoints.deletedAt)));
+          if (n >= MAX_ENDPOINTS_PER_ACCOUNT) {
+            throw new ApiError(409, 'webhook_endpoint_limit', `An account can have at most ${MAX_ENDPOINTS_PER_ACCOUNT} webhook endpoints`);
+          }
+          const [created] = await tx
+            .insert(webhookEndpoints)
+            .values({
+              id: `we_${randomBytes(12).toString('hex')}`,
+              accountId,
+              mode,
+              url: url.toString(),
+              events: request.body.events,
+              description: request.body.description ?? null,
+              secret: generateWebhookSecret(),
+            })
+            .returning();
+          await recordAudit(
+            tx,
+            { accountId, action: 'webhook_endpoint.created', targetId: created!.id, details: { url: created!.url, mode } },
+            keyActor(request),
+          );
+          // The secret is in this response and never again (like API keys).
+          return { status: 201, body: { ...toPublicEndpoint(created!), secret: created!.secret as string | null } };
+        },
+        // Not saved for Idempotency-Key replays: a replay returns secret: null.
+        (body) => ({ ...body, secret: null }),
+      );
+      return sendOutcome(reply, outcome);
     },
   );
 
@@ -139,6 +153,7 @@ export const webhookRoutes: FastifyPluginAsyncZod<AuthDeps & { guard: UrlGuard }
           .where(ownEndpoint(accountId, mode, request.params.id))
           .returning({ id: webhookEndpoints.id });
         if (row) {
+          await recordAudit(tx, { accountId, action: 'webhook_endpoint.deleted', targetId: row.id }, keyActor(request));
           // Nothing more goes to a deleted endpoint.
           await tx
             .update(webhookDeliveries)
