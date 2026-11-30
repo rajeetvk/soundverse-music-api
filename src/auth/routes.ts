@@ -1,14 +1,14 @@
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
-import type { DB } from '../db/client.js';
 import { accounts } from '../db/schema.js';
 import { ApiError } from '../lib/errors.js';
 import { SCOPES } from '../keys/scopes.js';
 import { createApiKey } from '../keys/service.js';
 import { createdKeySchema, errorSchema, modeSchema, scopeSchema } from '../keys/schemas.js';
 import { hashPassword, verifyPassword } from './password.js';
-import { requireAuth } from './authenticate.js';
+import { limitByIp, requireAuth, type AuthDeps } from './authenticate.js';
+import { getAccountPlan } from '../billing/plans.js';
 
 const credentials = z.object({
   email: z.email().transform((e) => e.toLowerCase()),
@@ -21,11 +21,21 @@ const accountSchema = z.object({ id: z.uuid(), email: z.string(), createdAt: z.s
 // either way and doesn't reveal which emails have accounts.
 const DUMMY_HASH = await hashPassword('not-a-real-password');
 
-export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db }) => {
-  // Sign up. Returns the new account plus a first test key with every scope.
+export interface AuthRouteOptions extends AuthDeps {
+  // Max sign-up/login attempts per IP per minute.
+  authRateLimitPerMinute: number;
+}
+
+export const authRoutes: FastifyPluginAsyncZod<AuthRouteOptions> = async (app, opts) => {
+  const { db, limiter } = opts;
+  const ipLimit = limitByIp(limiter, 'auth', opts.authRateLimitPerMinute);
+
+  // Sign up. New accounts start on the Sandbox plan (test keys only).
+  // Returns the account plus a first test key with every scope.
   app.post(
     '/v1/accounts',
     {
+      preHandler: ipLimit,
       schema: {
         body: credentials,
         response: { 201: z.object({ account: accountSchema, apiKey: createdKeySchema }), 409: errorSchema },
@@ -69,9 +79,10 @@ export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db })
   app.post(
     '/v1/auth/login',
     {
+      preHandler: ipLimit,
       schema: {
         body: credentials.extend({ mode: modeSchema.default('test') }),
-        response: { 200: z.object({ apiKey: createdKeySchema }), 401: errorSchema },
+        response: { 200: z.object({ apiKey: createdKeySchema }), 401: errorSchema, 403: errorSchema },
       },
     },
     async (request) => {
@@ -79,6 +90,9 @@ export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db })
       const [account] = await db.select().from(accounts).where(eq(accounts.email, email));
       const ok = await verifyPassword(password, account?.passwordHash ?? DUMMY_HASH);
       if (!account || !ok) throw new ApiError(401, 'invalid_credentials', 'Email or password is incorrect');
+      if (mode === 'live' && !(await getAccountPlan(db, account.id)).liveModeAllowed) {
+        throw new ApiError(403, 'live_mode_not_in_plan', 'Your plan is test keys only. Upgrade to use live keys');
+      }
 
       const apiKey = await createApiKey(db, {
         accountId: account.id,
@@ -94,7 +108,7 @@ export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db })
   app.get(
     '/v1/me',
     {
-      preHandler: requireAuth(db),
+      preHandler: requireAuth(opts),
       schema: {
         response: {
           200: z.object({

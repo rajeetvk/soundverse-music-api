@@ -1,16 +1,29 @@
 import { loadConfig } from './config.js';
 import { createDb } from './db/client.js';
+import { createRedis } from './lib/redis.js';
 import { buildApp } from './app.js';
 
 const config = loadConfig();
 const database = createDb(config.DATABASE_URL);
-const app = buildApp({ database, logLevel: config.LOG_LEVEL });
+const redis = createRedis(config.REDIS_URL);
+
+// Start even if Redis is down: rate limiting fails open, and /health reports "degraded".
+await redis.connect().catch((err) => console.error('redis not reachable at startup:', err.message));
+
+const app = buildApp({
+  database,
+  redis,
+  logLevel: config.LOG_LEVEL,
+  authRateLimitPerMinute: config.AUTH_RATE_LIMIT_PER_MINUTE,
+  adminToken: config.ADMIN_TOKEN,
+});
 
 // Close connections cleanly on Ctrl+C or `docker compose down`.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, async () => {
     await app.close();
     await database.close();
+    redis.disconnect();
     process.exit(0);
   });
 }

@@ -2,14 +2,11 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { apiKeys } from '../src/db/schema.js';
 import { SCOPES } from '../src/keys/scopes.js';
-import { bearer, createTestApp, createTestDatabase, uniqueEmail } from './helpers.js';
+import { bearer, createTestContext, uniqueEmail } from './helpers.js';
 
-const database = createTestDatabase();
-const app = createTestApp(database);
-afterAll(async () => {
-  await app.close();
-  await database.close();
-});
+const ctx = await createTestContext();
+const { app, database } = ctx;
+afterAll(() => ctx.close());
 
 describe('sign up and log in', () => {
   it('creates an account and returns a test key with every scope', async () => {
@@ -97,6 +94,9 @@ describe('sign up and log in', () => {
 
     expect(wrongPassword.statusCode).toBe(401);
     expect(unknownEmail.statusCode).toBe(401);
-    expect(wrongPassword.json()).toEqual(unknownEmail.json());
+    // Same type, code and message (request_id differs per request, as it should).
+    const { request_id: _a, ...wrong } = wrongPassword.json().error;
+    const { request_id: _b, ...unknown } = unknownEmail.json().error;
+    expect(wrong).toEqual(unknown);
   });
 });

@@ -1,20 +1,43 @@
+import { randomBytes } from 'node:crypto';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import type { Database } from './db/client.js';
+import type { RedisClient } from './lib/redis.js';
+import { createRateLimiter } from './lib/rate-limit.js';
 import { errorHandler, notFoundHandler } from './lib/errors.js';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './auth/routes.js';
 import { keyRoutes } from './keys/routes.js';
+import { billingRoutes } from './billing/routes.js';
+import { adminRoutes } from './admin/routes.js';
 
 export interface AppOptions {
   database: Database;
+  redis: RedisClient;
   logLevel?: string;
+  authRateLimitPerMinute?: number;
+  // Namespace for rate-limit counters in Redis. Tests use a random one so
+  // they never share counters.
+  rateLimitPrefix?: string;
+  // Enables PATCH /v1/admin/accounts/:id/plan when set.
+  adminToken?: string;
 }
 
 // Builds the app without starting a server. Tests call this directly and
 // send fake requests with app.inject(); server.ts calls it and then listens.
-export function buildApp({ database, logLevel = 'info' }: AppOptions) {
-  const app = Fastify({ logger: { level: logLevel } });
+export function buildApp(opts: AppOptions) {
+  const { database, redis } = opts;
+  const app = Fastify({
+    logger: { level: opts.logLevel ?? 'info' },
+    // Every request gets an id like req_3f9a..., returned in errors and the
+    // x-request-id header, so a developer can quote it in a support ticket.
+    // We ignore any id the client sends, so ids in our logs are always ours.
+    genReqId: () => `req_${randomBytes(12).toString('hex')}`,
+    requestIdHeader: false,
+  });
+  app.addHook('onSend', async (request, reply) => {
+    reply.header('x-request-id', request.id);
+  });
 
   // Let Fastify validate requests and serialize responses with Zod schemas.
   app.setValidatorCompiler(validatorCompiler);
@@ -22,9 +45,13 @@ export function buildApp({ database, logLevel = 'info' }: AppOptions) {
   app.setErrorHandler(errorHandler);
   app.setNotFoundHandler(notFoundHandler);
 
-  app.register(healthRoutes, { pingDb: database.ping });
-  app.register(authRoutes, { db: database.db });
-  app.register(keyRoutes, { db: database.db });
+  const deps = { db: database.db, limiter: createRateLimiter(redis, opts.rateLimitPrefix) };
+
+  app.register(healthRoutes, { pingDb: database.ping, pingRedis: () => redis.ping() });
+  app.register(authRoutes, { ...deps, authRateLimitPerMinute: opts.authRateLimitPerMinute ?? 10 });
+  app.register(keyRoutes, deps);
+  app.register(billingRoutes, deps);
+  if (opts.adminToken) app.register(adminRoutes, { db: database.db, adminToken: opts.adminToken });
 
   return app;
 }

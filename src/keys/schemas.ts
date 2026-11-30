@@ -24,6 +24,8 @@ export const createdKeySchema = publicKeySchema.extend({
   key: z.string().describe('The full API key. Store it now: it cannot be shown again.'),
 });
 
+// Must list every field of the error body: Fastify serializes responses
+// through these schemas and drops anything not listed.
 export const errorSchema = z.object({
-  error: z.object({ code: z.string(), message: z.string() }),
+  error: z.object({ type: z.string(), code: z.string(), message: z.string(), request_id: z.string() }),
 });
