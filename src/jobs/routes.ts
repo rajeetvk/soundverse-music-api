@@ -4,6 +4,7 @@ import { requireAuth, type AuthDeps } from '../auth/authenticate.js';
 import { LICENSES } from '../billing/pricing.js';
 import { cancelGeneration, createGeneration, getOwnGeneration, listGenerations, type JobDeps } from './service.js';
 import { toPublicGeneration } from './view.js';
+import { idempotencyHeader, sendOutcome, withIdempotency } from '../lib/idempotency.js';
 
 const STATUSES = ['queued', 'running', 'succeeded', 'failed', 'canceled'] as const;
 
@@ -27,19 +28,11 @@ export const generationRoutes: FastifyPluginAsyncZod<AuthDeps & JobDeps> = async
   // Start a generation. Returns 202 at once: the job runs in the background.
   app.post(
     '/v1/generations',
-    {
-      preHandler: canWrite,
-      schema: {
-        headers: z.object({ 'idempotency-key': z.string().min(1).max(255).optional() }).passthrough(),
-        body: createBody,
-      },
-    },
+    { preHandler: canWrite, schema: { headers: idempotencyHeader, body: createBody } },
     async (request, reply) => {
-      const result = await createGeneration(deps, request.auth, request.body, request.headers['idempotency-key']);
-      const body = result.body as { id: string };
-      if (result.replayed) reply.header('idempotent-replayed', 'true');
-      reply.header('location', `/v1/generations/${body.id}`);
-      return reply.code(result.status).send(result.body);
+      const outcome = await withIdempotency(db, request, (tx) => createGeneration(deps, tx, request.auth, request.body));
+      reply.header('location', `/v1/generations/${(outcome.body as { id: string }).id}`);
+      return sendOutcome(reply, outcome);
     },
   );
 
@@ -76,10 +69,13 @@ export const generationRoutes: FastifyPluginAsyncZod<AuthDeps & JobDeps> = async
 
   app.post(
     '/v1/generations/:id/cancel',
-    { preHandler: canWrite, schema: { params: z.object({ id: z.string() }) } },
-    async (request) => {
-      const job = await cancelGeneration(db, request.auth.accountId, request.params.id);
-      return toPublicGeneration(job, storage, urlTtlSeconds);
+    { preHandler: canWrite, schema: { headers: idempotencyHeader, params: z.object({ id: z.string() }) } },
+    async (request, reply) => {
+      const outcome = await withIdempotency(db, request, async (tx) => {
+        const job = await cancelGeneration(tx, request.auth.accountId, request.params.id);
+        return { status: 200, body: await toPublicGeneration(job, storage, urlTtlSeconds) };
+      });
+      return sendOutcome(reply, outcome);
     },
   );
 };

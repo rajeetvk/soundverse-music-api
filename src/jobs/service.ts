@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
-import type { DB } from '../db/client.js';
-import { generations, idempotencyKeys } from '../db/schema.js';
+import type { DB, Tx } from '../db/client.js';
+import { generations } from '../db/schema.js';
 import type { AuthContext } from '../auth/authenticate.js';
 import { assertPlanAllows, chargeGeneration, refundGeneration } from '../billing/allowance.js';
 import { getAccountPlan } from '../billing/plans.js';
@@ -9,7 +9,7 @@ import type { License } from '../billing/pricing.js';
 import { ApiError } from '../lib/errors.js';
 import type { Providers } from '../providers/index.js';
 import type { Storage } from '../storage/s3.js';
-import { toPublicGeneration, type Generation } from './view.js';
+import { toPublicGeneration, type Generation, type PublicGeneration } from './view.js';
 import { recordGenerationEvent } from '../webhooks/events.js';
 
 export interface CreateInput {
@@ -29,114 +29,76 @@ export interface JobDeps {
 
 const ACTIVE = ['queued', 'running'] as const;
 
-// Creates a job. Everything happens in ONE transaction, so it either all
-// happens or none of it does:
-//   1. claim the Idempotency-Key (if sent)
-//   2. lock the account row, so this account's creations run one at a time
-//   3. check the plan's license and parallel limit
-//   4. charge the allowance (live keys only)
-//   5. insert the job (which also queues it: the table is the queue)
-//   6. store the response under the Idempotency-Key
+// Creates a job, inside the caller's transaction (the route wraps it in
+// withIdempotency, which also claims the Idempotency-Key in that transaction).
+// Either all of this happens or none of it does:
+//   1. lock the account row, so this account's creations run one at a time
+//   2. check the plan's license and parallel limit
+//   3. charge the allowance (live keys only)
+//   4. insert the job (which also queues it: the table is the queue)
 export async function createGeneration(
   deps: JobDeps,
+  tx: Tx,
   auth: AuthContext,
   input: CreateInput,
-  idempotencyKey?: string,
-): Promise<{ status: number; body: unknown; replayed: boolean }> {
-  const { db } = deps;
-  const requestHash = createHash('sha256').update(canonicalJson(input)).digest('hex');
+): Promise<{ status: number; body: PublicGeneration }> {
+  // Serialize this account's job creations. Without this lock, 20
+  // simultaneous requests would all count 0 active jobs and all get in.
+  await tx.execute(sql`SELECT id FROM accounts WHERE id = ${auth.accountId} FOR UPDATE`);
 
-  return db.transaction(async (tx) => {
-    if (idempotencyKey) {
-      // If another request with this key is still in its transaction, this
-      // INSERT waits for it to finish, then sees its row. So a retry that
-      // arrives mid-processing gets the same answer, never a second job.
-      const claimed = await tx
-        .insert(idempotencyKeys)
-        .values({ accountId: auth.accountId, key: idempotencyKey, requestHash, responseStatus: 0, responseBody: {} })
-        .onConflictDoNothing()
-        .returning();
-      if (claimed.length === 0) {
-        const [previous] = await tx
-          .select()
-          .from(idempotencyKeys)
-          .where(and(eq(idempotencyKeys.accountId, auth.accountId), eq(idempotencyKeys.key, idempotencyKey)));
-        if (previous!.requestHash !== requestHash) {
-          throw new ApiError(
-            422,
-            'idempotency_key_reused',
-            'This Idempotency-Key was already used with a different request body',
-            'invalid_request_error',
-          );
-        }
-        return { status: previous!.responseStatus, body: previous!.responseBody, replayed: true };
-      }
-    }
+  const plan = await getAccountPlan(tx, auth.accountId);
+  assertPlanAllows(plan, auth.mode, input.license);
 
-    // Serialize this account's job creations. Without this lock, 20
-    // simultaneous requests would all count 0 active jobs and all get in.
-    await tx.execute(sql`SELECT id FROM accounts WHERE id = ${auth.accountId} FOR UPDATE`);
+  const [{ active }] = (await tx
+    .select({ active: sql<number>`count(*)::int` })
+    .from(generations)
+    .where(and(eq(generations.accountId, auth.accountId), inArray(generations.status, [...ACTIVE])))) as [
+    { active: number },
+  ];
+  if (active >= plan.maxParallel) {
+    throw new ApiError(
+      429,
+      'parallel_limit_reached',
+      `Your ${plan.name} plan allows ${plan.maxParallel} generation(s) at a time. Wait for one to finish`,
+      'rate_limit_error',
+    );
+  }
 
-    const plan = await getAccountPlan(tx, auth.accountId);
-    assertPlanAllows(plan, auth.mode, input.license);
+  const id = `gen_${randomBytes(12).toString('hex')}`;
+  const charge = await chargeGeneration(tx, {
+    accountId: auth.accountId,
+    apiKeyId: auth.keyId,
+    mode: auth.mode,
+    license: input.license,
+    durationSec: input.duration_sec,
+    referenceId: id,
+  });
 
-    const [{ active }] = (await tx
-      .select({ active: sql<number>`count(*)::int` })
-      .from(generations)
-      .where(and(eq(generations.accountId, auth.accountId), inArray(generations.status, [...ACTIVE])))) as [
-      { active: number },
-    ];
-    if (active >= plan.maxParallel) {
-      throw new ApiError(
-        429,
-        'parallel_limit_reached',
-        `Your ${plan.name} plan allows ${plan.maxParallel} generation(s) at a time. Wait for one to finish`,
-        'rate_limit_error',
-      );
-    }
-
-    const id = `gen_${randomBytes(12).toString('hex')}`;
-    const charge = await chargeGeneration(tx, {
+  const [job] = await tx
+    .insert(generations)
+    .values({
+      id,
       accountId: auth.accountId,
       apiKeyId: auth.keyId,
       mode: auth.mode,
-      license: input.license,
+      status: 'queued',
+      prompt: input.prompt,
       durationSec: input.duration_sec,
-      referenceId: id,
-    });
+      license: input.license,
+      instrumental: input.instrumental,
+      metadata: input.metadata,
+      creditsCharged: charge.credits,
+      model: deps.providers.forMode(auth.mode).model,
+    })
+    .returning();
 
-    const [job] = await tx
-      .insert(generations)
-      .values({
-        id,
-        accountId: auth.accountId,
-        apiKeyId: auth.keyId,
-        mode: auth.mode,
-        status: 'queued',
-        prompt: input.prompt,
-        durationSec: input.duration_sec,
-        license: input.license,
-        instrumental: input.instrumental,
-        metadata: input.metadata,
-        creditsCharged: charge.credits,
-        model: deps.providers.forMode(auth.mode).model,
-      })
-      .returning();
-
-    const body = await toPublicGeneration(job!, deps.storage, deps.urlTtlSeconds);
-    if (idempotencyKey) {
-      await tx
-        .update(idempotencyKeys)
-        .set({ responseStatus: 202, responseBody: body })
-        .where(and(eq(idempotencyKeys.accountId, auth.accountId), eq(idempotencyKeys.key, idempotencyKey)));
-    }
-    return { status: 202, body, replayed: false };
-  });
+  const body = await toPublicGeneration(job!, deps.storage, deps.urlTtlSeconds);
+  return { status: 202, body };
 }
 
 // A job that doesn't exist and a job owned by another account look the same
 // (404), so ids can't be probed across tenants.
-export async function getOwnGeneration(db: DB, accountId: string, id: string): Promise<Generation> {
+export async function getOwnGeneration(db: DB | Tx, accountId: string, id: string): Promise<Generation> {
   const [job] = await db
     .select()
     .from(generations)
@@ -168,31 +130,17 @@ export async function listGenerations(
 // Cancels a queued or running job and refunds its credits, atomically.
 // A running job's worker notices on completion: its final UPDATE only
 // applies to a job that is still 'running', so a canceled job stays canceled.
-export async function cancelGeneration(db: DB, accountId: string, id: string): Promise<Generation> {
-  return db.transaction(async (tx) => {
-    const [job] = await tx
-      .update(generations)
-      .set({ status: 'canceled', completedAt: new Date(), leaseExpiresAt: null })
-      .where(and(eq(generations.id, id), eq(generations.accountId, accountId), inArray(generations.status, [...ACTIVE])))
-      .returning();
-    if (!job) {
-      const existing = await getOwnGeneration(tx as unknown as DB, accountId, id); // 404 if not ours
-      throw new ApiError(409, 'generation_not_cancelable', `Generation is already ${existing.status}`);
-    }
-    await refundGeneration(tx, accountId, id);
-    await recordGenerationEvent(tx, job, 'generation.canceled');
-    return job;
-  });
-}
-
-// Same body in a different key order must hash the same.
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`)
-      .join(',')}}`;
+export async function cancelGeneration(tx: Tx, accountId: string, id: string): Promise<Generation> {
+  const [job] = await tx
+    .update(generations)
+    .set({ status: 'canceled', completedAt: new Date(), leaseExpiresAt: null })
+    .where(and(eq(generations.id, id), eq(generations.accountId, accountId), inArray(generations.status, [...ACTIVE])))
+    .returning();
+  if (!job) {
+    const existing = await getOwnGeneration(tx, accountId, id); // 404 if not ours
+    throw new ApiError(409, 'generation_not_cancelable', `Generation is already ${existing.status}`);
   }
-  return JSON.stringify(value);
+  await refundGeneration(tx, accountId, id);
+  await recordGenerationEvent(tx, job, 'generation.canceled');
+  return job;
 }

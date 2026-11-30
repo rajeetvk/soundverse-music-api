@@ -43,8 +43,27 @@ export const accounts = pgTable('accounts', {
     .notNull()
     .default('sandbox')
     .references(() => plans.id),
+  // Set when the owner clicks the link from the verification email. Until
+  // then the account can use test keys but not live ones.
+  emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// One row per verification link sent. Like API keys, only a hash of the
+// token is stored, so a database leak doesn't hand out working links.
+export const emailVerificationTokens = pgTable(
+  'email_verification_tokens',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('email_verification_tokens_account_idx').on(t.accountId)],
+);
 
 export const apiKeys = pgTable(
   'api_keys',
@@ -65,6 +84,11 @@ export const apiKeys = pgTable(
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     // Revoking sets this instead of deleting, so we keep a record of the key.
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    // Set by rotation: the old key keeps working until this moment, so the
+    // customer has time to deploy the new one (scenario 3).
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    // The key that replaced this one when it was rotated.
+    rotatedToId: uuid('rotated_to_id'),
   },
   (t) => [
     index('api_keys_account_id_idx').on(t.accountId),
@@ -272,4 +296,32 @@ export const webhookDeliveries = pgTable(
       sql`${t.status} in ('pending', 'delivering', 'succeeded', 'failed', 'canceled')`,
     ),
   ],
+);
+
+// ---- Audit log --------------------------------------------------------------
+
+// Who did what to which key (and other account-level changes), and when.
+// Append-only, like the credit ledger: a database trigger rejects UPDATE,
+// DELETE and TRUNCATE, so history can't be quietly rewritten.
+export const auditEvents = pgTable(
+  'audit_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    // e.g. api_key.created, api_key.rotated, api_key.revoked, account.login
+    action: text('action').notNull(),
+    // Who did it: an API key (actor_key_id says which), the account's
+    // password (sign-up, login), an operator (admin token), or a link (email verification).
+    actorType: text('actor_type', { enum: ['api_key', 'password', 'admin', 'email_link'] }).notNull(),
+    actorKeyId: uuid('actor_key_id'),
+    // What it was done to: a key id, endpoint id, account id...
+    targetId: text('target_id'),
+    details: jsonb('details').$type<Record<string, unknown>>().notNull().default({}),
+    ip: text('ip'),
+    requestId: text('request_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('audit_events_account_idx').on(t.accountId, t.id)],
 );

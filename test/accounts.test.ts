@@ -20,9 +20,9 @@ describe('sign up and log in', () => {
     expect(res.statusCode).toBe(201);
     const body = res.json();
     expect(body.account.email).toBe(email);
-    expect(body.apiKey.key).toMatch(/^sk_test_[A-Za-z0-9_-]{43}$/);
-    expect(body.apiKey.mode).toBe('test');
-    expect(body.apiKey.scopes).toEqual([...SCOPES]);
+    expect(body.api_key.key).toMatch(/^sk_test_[A-Za-z0-9_-]{43}$/);
+    expect(body.api_key.mode).toBe('test');
+    expect(body.api_key.scopes).toEqual([...SCOPES]);
   });
 
   it('stores only a hash of the key, never the key itself', async () => {
@@ -31,7 +31,7 @@ describe('sign up and log in', () => {
       url: '/v1/accounts',
       payload: { email: uniqueEmail(), password: 'correct-horse' },
     });
-    const { apiKey } = res.json();
+    const { api_key: apiKey } = res.json();
 
     const [row] = await database.db.select().from(apiKeys).where(eq(apiKeys.id, apiKey.id));
     expect(row!.keyHash).not.toContain(apiKey.key);
@@ -72,7 +72,7 @@ describe('sign up and log in', () => {
     });
     expect(login.statusCode).toBe(200);
 
-    const me = await app.inject({ method: 'GET', url: '/v1/me', headers: bearer(login.json().apiKey.key) });
+    const me = await app.inject({ method: 'GET', url: '/v1/me', headers: bearer(login.json().api_key.key) });
     expect(me.statusCode).toBe(200);
     expect(me.json().account.email).toBe(email);
   });

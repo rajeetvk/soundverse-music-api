@@ -138,3 +138,42 @@ The brief is deliberately incomplete in places. This file records each call that
 
 - An endpoint created with a test key only receives test-job events, and the same for live. A test key can't list or delete live endpoints (404).
 - **Why:** test keys end up in CI logs and docs. A leaked test key shouldn't be able to silence or read production webhooks. The same rule stops a test key from creating live keys.
+
+## 22. Email verification gates live keys, not sign-up
+
+- **Options:** block everything until the email is verified; block nothing; or block only what costs money.
+- **Choice:** block only live keys. A new account gets a test key at once and can run the whole quickstart (scenario 9) without waiting for an email. Logging in with `mode: live` or creating a live key needs both a plan that allows live mode and a verified email (`403 email_not_verified`).
+- **Why:** verification exists to stop someone running up a bill under an address they don't own. Test keys can't spend anything.
+- **How:** the link is printed to the server log (allowed by the brief) through a `Mailer` interface, so a real email service is a one-file swap. The token is 32 random bytes; only its SHA-256 hash is stored. It works once (`UPDATE ... WHERE used_at IS NULL`, safe even for a double click) and expires after 24 hours. Resend always answers `202` with the same text, so it can't reveal which emails are registered.
+- **Assumption:** accounts created before this migration are unverified, and use resend to verify. It's local data only.
+
+## 23. Key rotation: overlap, not swap (scenario 3)
+
+- **Behaviour:** `POST /v1/keys/{id}/rotate` creates a new key with the same name, mode and scopes, and gives the old key an `expires_at`, 24 hours later by default (up to 7 days, or `0` for "now"). During that window both keys work. Authentication rejects a key whose `expires_at` has passed, with no clean-up job needed.
+- **Why:** "no failed requests" means the old key can't stop before every server has the new one. A swap (revoke the old one, issue a new one) fails every request in flight during the deploy.
+- **Concurrency:** the old key's row is locked (`FOR UPDATE`) during the rotation, so two rotations at once give one new key and one `409 key_already_rotated`, never two replacement keys.
+- **Escalation rules are shared with key creation:** a test key can't rotate a live key, and a key can't rotate a key that has scopes it lacks.
+
+## 24. Audit log
+
+- An append-only `audit_events` table: Postgres triggers reject UPDATE, DELETE and TRUNCATE, like the credit ledger. It's written in the same transaction as the change it describes, so there's never a key change without its entry, or an entry for a change that rolled back.
+- **What's recorded:**
+  - key created, rotated and revoked (the brief's Should)
+  - sign-up, login, email verification
+  - admin plan changes, with from/to
+  - webhook endpoints created and deleted
+- **Each entry:** actor type (`api_key`, `password`, `admin`, `email_link`), the acting key's id, IP, and the request id that's also in the `x-request-id` header.
+- **Read with:** `GET /v1/audit_events`, which needs `keys:manage`: whoever can manage keys can see who managed them.
+
+## 25. One Idempotency-Key implementation for every POST
+
+- `withIdempotency()` (in `src/lib/idempotency.ts`) wraps a handler in a transaction that first claims the key. The generations endpoint from part 4 now uses it too, so there's one implementation to trust.
+- The fingerprint is method + path + body, so reusing a key on a different endpoint is caught as well.
+- Keys live for 24 hours. A newer request takes over an expired key in the same `INSERT ... ON CONFLICT DO UPDATE ... WHERE created_at < now() - 24h`, and the worker deletes old rows hourly.
+- **Only successful responses are saved.** If the request failed, its transaction rolled back, nothing happened, and a retry runs again. That's simpler than Stripe, which also replays errors. The difference shows only if a retry would now succeed where the first try failed, which is what a client wants anyway.
+- **Secrets are redacted before saving** (scenario 1: "never retrievable... from the database"). A replayed key creation returns `"key": null`.
+- **Not covered:** sign-up and login. They have no account to scope the key to before they run, and their repeats are harmless (`409 email_taken`, or one more key).
+
+## 26. One naming style for the whole API
+
+- Parts 2 and 3 returned keys and accounts in camelCase (`apiKey`, `createdAt`), while generations, usage and webhooks used snake_case. Everything is now snake_case, with an `object` field, before the OpenAPI spec freezes it. That's a breaking change for anyone who used part 2's responses, which is acceptable before a first release.

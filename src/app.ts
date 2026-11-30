@@ -14,6 +14,8 @@ import { generationRoutes } from './jobs/routes.js';
 import type { Storage } from './storage/s3.js';
 import type { Providers } from './providers/index.js';
 import { webhookRoutes } from './webhooks/routes.js';
+import { auditRoutes } from './audit/routes.js';
+import { logMailer, type Mailer } from './auth/mailer.js';
 import { createUrlGuard, type UrlGuard } from './webhooks/url-guard.js';
 
 export interface AppOptions {
@@ -31,6 +33,10 @@ export interface AppOptions {
   adminToken?: string;
   // SSRF checks for webhook URLs. Defaults to public internet only.
   urlGuard?: UrlGuard;
+  // Sends verification emails. Defaults to printing the link to the log.
+  mailer?: Mailer;
+  // Base URL for links in emails, e.g. http://localhost:3000
+  publicBaseUrl?: string;
 }
 
 // Builds the app without starting a server. Tests call this directly and
@@ -58,7 +64,13 @@ export function buildApp(opts: AppOptions) {
   const deps = { db: database.db, limiter: createRateLimiter(redis, opts.rateLimitPrefix) };
 
   app.register(healthRoutes, { pingDb: database.ping, pingRedis: () => redis.ping() });
-  app.register(authRoutes, { ...deps, authRateLimitPerMinute: opts.authRateLimitPerMinute ?? 10 });
+  app.register(authRoutes, {
+    ...deps,
+    authRateLimitPerMinute: opts.authRateLimitPerMinute ?? 10,
+    mailer: opts.mailer ?? logMailer,
+    publicBaseUrl: opts.publicBaseUrl ?? 'http://localhost:3000',
+  });
+  app.register(auditRoutes, deps);
   app.register(keyRoutes, deps);
   app.register(billingRoutes, deps);
   app.register(generationRoutes, {

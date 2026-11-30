@@ -105,9 +105,15 @@ export async function signUp(app: FastifyInstance) {
     payload: { email: uniqueEmail(), password: 'correct-horse' },
   });
   const body = res.json();
-  return { accountId: body.account.id as string, email: body.account.email as string, key: body.apiKey.key as string };
+  return { accountId: body.account.id as string, email: body.account.email as string, key: body.api_key.key as string };
 }
 
 export async function setPlan(database: Database, accountId: string, planId: string) {
   await database.db.update(accounts).set({ planId }).where(eq(accounts.id, accountId));
+}
+
+// Marks the email verified directly in the database (live keys need it).
+// The real link flow is tested in accounts.test.ts.
+export async function verifyEmail(database: Database, accountId: string) {
+  await database.db.update(accounts).set({ emailVerifiedAt: new Date() }).where(eq(accounts.id, accountId));
 }

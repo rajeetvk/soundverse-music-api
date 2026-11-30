@@ -4,6 +4,7 @@ import { createServices } from './services.js';
 import { startWorker } from './jobs/worker.js';
 import { startDeliveryWorker } from './webhooks/delivery.js';
 import { createUrlGuard } from './webhooks/url-guard.js';
+import { purgeExpired } from './lib/housekeeping.js';
 
 // The worker process: runs generation jobs and sends webhooks. Start as many as you like; they
 // share the queue safely (see claimNextJob).
@@ -35,6 +36,14 @@ const webhooks = startDeliveryWorker(
   },
   { concurrency: config.WEBHOOK_CONCURRENCY },
 );
+// Hourly clean-up of expired idempotency keys and old verification tokens.
+const housekeeping = setInterval(() => {
+  purgeExpired(database.db).then(
+    (n) => log('housekeeping', n),
+    (err: Error) => log('housekeeping failed', { err: err.message }),
+  );
+}, 3600_000);
+
 console.log(
   `worker started: ${config.WORKER_CONCURRENCY} generation loops, ${config.WEBHOOK_CONCURRENCY} webhook loops`,
 );
@@ -42,6 +51,7 @@ console.log(
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, async () => {
     console.log('worker stopping: finishing jobs in hand');
+    clearInterval(housekeeping);
     await Promise.all([worker.stop(), webhooks.stop()]);
     await database.close();
     process.exit(0);

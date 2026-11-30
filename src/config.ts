@@ -13,6 +13,8 @@ const schema = z.object({
   // Enables the admin plan-change endpoint. Leave unset to disable it.
   ADMIN_TOKEN: z.string().min(16).optional(),
   AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(10),
+  // Where a browser reaches this API. Used in email verification links.
+  PUBLIC_BASE_URL: z.url().default('http://localhost:3000'),
 
   S3_ENDPOINT: z.url(),
   S3_BUCKET: z.string().min(1),

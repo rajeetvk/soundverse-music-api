@@ -8,7 +8,7 @@ import { createProviders } from '../src/providers/index.js';
 import { processNextDelivery, RETRY_SCHEDULE_SEC, type DeliveryDeps } from '../src/webhooks/delivery.js';
 import { signPayload, verifySignature, WebhookVerificationError } from '../src/webhooks/signature.js';
 import { classifyIp, createUrlGuard, type Resolver } from '../src/webhooks/url-guard.js';
-import { bearer, createTestContext, setPlan, signUp } from './helpers.js';
+import { bearer, createTestContext, setPlan, signUp, verifyEmail } from './helpers.js';
 
 // The app under test allows private URLs, so webhooks can reach the receiver
 // these tests run on 127.0.0.1. The SSRF tests build strict guards of their own.
@@ -328,12 +328,13 @@ describe('delivery', () => {
   it('test jobs only go to test endpoints, live jobs only to live endpoints', async () => {
     const acc = await signUp(app);
     await setPlan(database, acc.accountId, 'starter');
+    await verifyEmail(database, acc.accountId);
     const login = await app.inject({
       method: 'POST',
       url: '/v1/auth/login',
       payload: { email: acc.email, password: 'correct-horse', mode: 'live' },
     });
-    const liveKey = login.json().apiKey.key;
+    const liveKey = login.json().api_key.key;
     const testEp = (await register(acc.key, { url: (await receiver()).url })).json();
     const liveEp = (await register(liveKey, { url: (await receiver()).url })).json();
     expect(liveEp.mode).toBe('live');
