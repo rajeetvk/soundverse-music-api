@@ -4,6 +4,16 @@ import { createTestApp, createTestDatabase } from './helpers.js';
 const database = createTestDatabase();
 afterAll(() => database.close());
 
+describe('unknown routes', () => {
+  it('return 404 in the standard error format', async () => {
+    const app = createTestApp(database);
+    const res = await app.inject({ method: 'GET', url: '/nope' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('not_found');
+    await app.close();
+  });
+});
+
 describe('GET /health', () => {
   it('returns 200 when the database answers', async () => {
     const app = createTestApp(database);

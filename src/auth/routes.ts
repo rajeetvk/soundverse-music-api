@@ -35,20 +35,25 @@ export const authRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db })
       const { email, password } = request.body;
       const passwordHash = await hashPassword(password);
 
-      // onConflictDoNothing + returning gives an empty array if the email is
-      // taken, which is safe even if two sign-ups race each other.
-      const [account] = await db
-        .insert(accounts)
-        .values({ email, passwordHash })
-        .onConflictDoNothing({ target: accounts.email })
-        .returning();
-      if (!account) throw new ApiError(409, 'email_taken', 'An account with this email already exists');
+      // One transaction: if creating the key fails, the account is rolled back
+      // too, so we never end up with an account that has no way to log in.
+      const { account, apiKey } = await db.transaction(async (tx) => {
+        // onConflictDoNothing + returning gives an empty array if the email is
+        // taken, which is safe even if two sign-ups race each other.
+        const [account] = await tx
+          .insert(accounts)
+          .values({ email, passwordHash })
+          .onConflictDoNothing({ target: accounts.email })
+          .returning();
+        if (!account) throw new ApiError(409, 'email_taken', 'An account with this email already exists');
 
-      const apiKey = await createApiKey(db, {
-        accountId: account.id,
-        name: 'Default test key',
-        mode: 'test',
-        scopes: SCOPES,
+        const apiKey = await createApiKey(tx, {
+          accountId: account.id,
+          name: 'Default test key',
+          mode: 'test',
+          scopes: SCOPES,
+        });
+        return { account, apiKey };
       });
 
       return reply.code(201).send({

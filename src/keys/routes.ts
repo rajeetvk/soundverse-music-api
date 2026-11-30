@@ -27,7 +27,11 @@ export const keyRoutes: FastifyPluginAsyncZod<{ db: DB }> = async (app, { db }) 
           name: z.string().min(1).max(100),
           mode: modeSchema.default('test'),
           // Leave out to copy the scopes of the key making the request.
-          scopes: z.array(scopeSchema).min(1).optional(),
+          scopes: z
+            .array(scopeSchema)
+            .min(1)
+            .transform((list) => [...new Set(list)]) // drop duplicates
+            .optional(),
         }),
         response: { 201: createdKeySchema, 403: errorSchema },
       },

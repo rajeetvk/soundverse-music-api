@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import type { Database } from './db/client.js';
-import { errorHandler } from './lib/errors.js';
+import { errorHandler, notFoundHandler } from './lib/errors.js';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './auth/routes.js';
 import { keyRoutes } from './keys/routes.js';
@@ -20,6 +20,7 @@ export function buildApp({ database, logLevel = 'info' }: AppOptions) {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(errorHandler);
+  app.setNotFoundHandler(notFoundHandler);
 
   app.register(healthRoutes, { pingDb: database.ping });
   app.register(authRoutes, { db: database.db });

@@ -1,5 +1,5 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
-import type { DB } from '../db/client.js';
+import type { DB, Tx } from '../db/client.js';
 import { apiKeys } from '../db/schema.js';
 import { generateApiKey, type KeyMode } from './keygen.js';
 import type { Scope } from './scopes.js';
@@ -7,7 +7,7 @@ import type { Scope } from './scopes.js';
 // Saves a new key and returns it in plain text. This is the only time the
 // full key exists outside the developer's hands.
 export async function createApiKey(
-  db: DB,
+  db: DB | Tx,
   input: { accountId: string; name: string; mode: KeyMode; scopes: readonly Scope[] },
 ) {
   const { key, prefix, hash } = generateApiKey(input.mode);

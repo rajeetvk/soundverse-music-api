@@ -13,6 +13,13 @@ export class ApiError extends Error {
   }
 }
 
+// Unknown routes use the same error shape as everything else.
+export function notFoundHandler(request: FastifyRequest, reply: FastifyReply) {
+  return reply
+    .code(404)
+    .send({ error: { code: 'not_found', message: `Route ${request.method} ${request.url} not found` } });
+}
+
 // Every error leaves the API in the same shape: { error: { code, message } }
 export function errorHandler(err: FastifyError, request: FastifyRequest, reply: FastifyReply) {
   if (err instanceof ApiError) {

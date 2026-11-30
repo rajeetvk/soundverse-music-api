@@ -1,4 +1,5 @@
-import { pgTable, uuid, text, timestamp, index } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { pgTable, uuid, text, timestamp, index, check } from 'drizzle-orm/pg-core';
 
 // Tables are defined here in TypeScript. `npm run db:generate` compares this
 // file with the existing migrations and writes a new SQL migration for any change.
@@ -31,5 +32,10 @@ export const apiKeys = pgTable(
     // Revoking sets this instead of deleting, so we keep a record of the key.
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
   },
-  (t) => [index('api_keys_account_id_idx').on(t.accountId)],
+  (t) => [
+    index('api_keys_account_id_idx').on(t.accountId),
+    // The TypeScript enum above only protects our own code. This makes
+    // Postgres itself reject any other value.
+    check('api_keys_mode_check', sql`${t.mode} in ('test', 'live')`),
+  ],
 );

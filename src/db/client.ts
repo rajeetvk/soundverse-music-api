@@ -27,3 +27,6 @@ export function createDb(databaseUrl: string) {
 export type Database = ReturnType<typeof createDb>;
 // The Drizzle query object that routes use: db.select(), db.insert(), ...
 export type DB = Database['db'];
+// The object you get inside db.transaction(async (tx) => ...). It has the same
+// query methods as DB, but everything runs in one all-or-nothing transaction.
+export type Tx = Parameters<Parameters<DB['transaction']>[0]>[0];

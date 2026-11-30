@@ -54,7 +54,7 @@ export function requireAuth(db: DB, scope?: Scope) {
 }
 
 function readBearerToken(request: FastifyRequest): string | null {
-  const header = request.headers.authorization;
-  if (!header?.startsWith('Bearer ')) return null;
-  return header.slice('Bearer '.length).trim() || null;
+  // The scheme name is case-insensitive in HTTP, so "bearer" works too.
+  const match = request.headers.authorization?.match(/^Bearer\s+(\S+)\s*$/i);
+  return match?.[1] ?? null;
 }

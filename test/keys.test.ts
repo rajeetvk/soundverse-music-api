@@ -33,6 +33,12 @@ describe('authentication', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it('accepts a lowercase "bearer" scheme', async () => {
+    const owner = await signUp();
+    const res = await app.inject({ method: 'GET', url: '/v1/me', headers: { authorization: `bearer ${owner.key}` } });
+    expect(res.statusCode).toBe(200);
+  });
+
   it('rejects a key that lacks the required scope with 403', async () => {
     const owner = await signUp();
     const narrow = (await createKey(owner.key, { name: 'read only', scopes: ['generations:read'] })).json();
@@ -59,6 +65,12 @@ describe('API key management', () => {
       expect(k).not.toHaveProperty('key');
       expect(k).not.toHaveProperty('keyHash');
     }
+  });
+
+  it('stores each scope once even if the request repeats it', async () => {
+    const owner = await signUp();
+    const res = await createKey(owner.key, { name: 'dupes', scopes: ['usage:read', 'usage:read'] });
+    expect(res.json().scopes).toEqual(['usage:read']);
   });
 
   it('does not let a key grant scopes it does not have', async () => {
