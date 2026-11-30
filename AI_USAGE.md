@@ -117,6 +117,22 @@ How the new tests were checked (by breaking the code on purpose; each one failed
 - Without the secret redaction, "the secret is never stored" failed.
 - Without `used_at IS NULL`, a verification link worked twice.
 
+### Part 7: real music model
+
+31. **The license question was nearly skipped.** The quick path was "pick the best-sounding model, call it". Reading ElevenLabs' music terms showed that every plan below Enterprise excludes film/TV/radio, and that offering their models to third parties counts as resale. Selling a `sync` license on that output would have sold rights we don't have. That's exactly the brief's warning. *Caught by:* reading the terms before writing code, because the brief says they matter. *Fix:* each model declares the licenses its terms allow, and failover only uses models that cover the job's license (DECISIONS #27, #28). There are tests for both, and removing the check makes four of them fail.
+
+32. **The first worker draft would have paid twice on a storage error.** Storing the audio sat inside the same `try` as the model call, so an S3 failure looked like a model failure and failed over to the next model, generating (and paying for) the song again. *Caught by:* self-review of the loop. *Fix:* only the model call is in the failover loop. A storage failure retries the job later, with a test that counts model calls.
+
+33. **`FAL_KEY=` (empty) would have stopped the app from starting.** docker compose passes an empty string for an unset variable, and the config rule "at least 1 character, optional" rejects `""`. Every grader without a fal key would have hit it on `docker compose up`. *Caught by:* re-reading the compose file against the config schema. *Fix:* an empty value counts as unset, with a test.
+
+34. **Not tested against the real fal API.** I had no API key while building this, so the adapter is tested against a fake fal server written from fal's documentation (queue submit, status, result, cancel). If fal's real responses differ from the docs, it shows up on the first live run. *To verify:* the README's "turn on real models" steps with a real key. One 20-second song costs $0.20.
+
+How the new tests were checked (by breaking the code on purpose; each one failed tests):
+- Ignoring license terms in `canServe` failed 4 tests.
+- Failing over on refused requests failed 1 test.
+- Following a result URL to any host failed 1 test.
+- Failing over after a storage error failed 1 test.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
@@ -125,7 +141,8 @@ These aren't bugs, but a reviewer should know about them:
 - **`last_used_at` is written on every authenticated request.** That's fine at this scale. At high traffic it should be throttled, for example to once a minute per key.
 - **`request.auth` is typed as always present**, even on routes without `requireAuth`. It's safe today because only protected routes read it.
 - **No limit on keys per account.** Each login creates a new key.
-- **Not built yet (brief Musts, planned for later parts):** a real music model for live keys (needs a provider API key; live keys use the mock and say so in `model`), and a minimal dashboard.
+- **Not built yet (brief Musts, planned for later parts):** a minimal dashboard.
+- **Real models are off by default.** Live keys use the mock until `LIVE_PROVIDERS` and `FAL_KEY` are set in `.env`. A grader needs their own fal key to see a real model. The `model` field always says which one made the audio.
 - **Overage is recorded but not invoiced.** `overage_credits` per period is what finance would bill. There's no price per overage credit and no Stripe yet.
 - **Requests with invalid keys aren't rate limited.** The limit is per account, and an invalid key has no account. A flood of bad keys still costs one indexed database lookup each. A per-IP limit on failed auth would close this.
 - **Rate-limit windows can allow a short burst of up to 2x the limit.** That's 60 requests at the end of one window plus 60 at the start of the next. A sliding window or token bucket would smooth this out.

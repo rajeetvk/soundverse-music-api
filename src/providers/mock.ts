@@ -1,10 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { LICENSES } from '../billing/pricing.js';
 import { ProviderError, type GenerateRequest, type GenerateResult, type MusicProvider } from './types.js';
 
 export interface MockOptions {
   latencyMs: number; // how long a generation "takes"
   failureRate: number; // 0 to 1: share of generations that fail halfway
   random?: () => number; // injectable for tests
+  model?: string; // to tell two mocks apart in failover tests
 }
 
 // A stand-in for a real model, used by every test key and by the test suite.
@@ -13,7 +15,9 @@ export interface MockOptions {
 export function createMockProvider(options: MockOptions): MusicProvider {
   const random = options.random ?? Math.random;
   return {
-    model: 'soundverse/mock-sine-1',
+    model: options.model ?? 'soundverse/mock-sine-1',
+    // The mock is ours: it can stand in for anything.
+    capabilities: { licenses: LICENSES, maxDurationSec: 300, vocals: true },
     async generate(request: GenerateRequest, signal: AbortSignal): Promise<GenerateResult> {
       const willFail = random() < options.failureRate;
       // abortable sleep: a timeout or cancel stops the wait immediately

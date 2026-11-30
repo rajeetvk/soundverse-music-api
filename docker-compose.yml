@@ -60,6 +60,11 @@ services:
       # WEBHOOK_ALLOW_PRIVATE_URLS=true in .env to receive them on your own
       # machine (http://host.docker.internal:4242/...) while developing.
       WEBHOOK_ALLOW_PRIVATE_URLS: ${WEBHOOK_ALLOW_PRIVATE_URLS:-false}
+      # Real music models: set these in .env (never in this file). Without
+      # them, live keys use the mock model.
+      LIVE_PROVIDERS: ${LIVE_PROVIDERS:-mock}
+      FAL_KEY: ${FAL_KEY:-}
+      FAL_MAX_DURATION_SEC: ${FAL_MAX_DURATION_SEC:-60}
     # So host.docker.internal (your machine) resolves on Linux too; Docker Desktop has it built in.
     extra_hosts:
       - "host.docker.internal:host-gateway"

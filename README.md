@@ -120,7 +120,28 @@ curl http://localhost:3000/v1/generations/gen_... -H "authorization: Bearer sk_t
 - **Credits** are charged when the job is created, and refunded automatically if it fails or is canceled.
 - **Idempotency-Key:** a retry with the same key and body returns the original response, and never creates or bills a second job. See [Idempotency](#idempotency).
 - **Worker:** a separate process (`node dist/worker.js`, the `worker` service in compose). The `generations` table is the queue. Workers claim jobs with `FOR UPDATE SKIP LOCKED` and hold a lease, so jobs survive worker restarts and several workers can run at once.
-- **Providers:** test keys always use the mock provider (configurable `MOCK_LATENCY_MS`, `MOCK_FAILURE_RATE`). Live keys use `LIVE_PROVIDER`, which is currently only `mock`. A real model is coming; see the status table.
+- **Models:** test keys always use the mock (configurable `MOCK_LATENCY_MS`, `MOCK_FAILURE_RATE`), never a paid model. Live keys use the models in `LIVE_PROVIDERS`; see [Music models](#music-models).
+
+### Music models
+
+Live keys call real models through [fal.ai](https://fal.ai) (one API key, several models):
+
+| `LIVE_PROVIDERS` name | Model | Cost on fal | Longest | Vocals | Licenses we sell on it |
+| --- | --- | --- | --- | --- | --- |
+| `fal-stable-audio` | Stable Audio 2.5 (`fal-ai/stable-audio-25/text-to-audio`) | $0.20 per song | 190 s | no | royalty_free, sync, full_ownership |
+| `fal-eleven-music` | Eleven Music (`fal-ai/elevenlabs/music`) | $0.80 per started minute | 300 s (our API max) | yes | royalty_free only |
+| `mock` (default) | `soundverse/mock-sine-1` | free | 300 s | yes | all (it's ours) |
+
+- **To turn on real models**, put these in `.env` (never in a committed file), then run `docker compose up -d`:
+  ```
+  LIVE_PROVIDERS=fal-stable-audio,fal-eleven-music
+  FAL_KEY=<your key from https://fal.ai/dashboard/keys>
+  ```
+  The app refuses to start if a fal model is listed without `FAL_KEY`.
+- **Which licenses a model can back comes from that model's own terms** (DECISIONS #27). Eleven Music's terms exclude film, TV and radio below Enterprise, so it never makes a `sync` or `full_ownership` song.
+- **Failover:** models are tried in the order listed. If one errors or times out, the next one that can legally make the same job is tried in the same attempt. A model that fails 3 times in a row moves to the back of the line for 60 s. The job's `model` field always says which model made the audio. A job that only one model can make doesn't fail over; it retries that model (DECISIONS #28).
+- **Asking for something no model can make** (for example a sync song with vocals) gets `422 no_model_for_request` before any credits are charged.
+- **Spend guard:** `FAL_MAX_DURATION_SEC` (default 60) refuses longer live songs with a 422, to keep a demo under the brief's USD 10. Sixty seconds costs $0.20 on Stable Audio and $0.80 on Eleven Music.
 - **Audio** is stored in S3-compatible storage. `audio_url` is a signed URL that expires after `AUDIO_URL_TTL_SECONDS` (default 1 hour), and is re-signed on every read.
 
 ### Webhooks
@@ -195,7 +216,7 @@ src/
   admin/           plan changes (operator only)
   lib/rate-limit.ts, lib/redis.ts   Redis rate limiting
   jobs/            generations API, service, worker (Postgres queue with leases)
-  providers/       music provider interface + mock provider
+  providers/       model interface, which model may make which job, failover order, mock, fal.ai adapter
   storage/         S3 storage and signed URLs
   worker.ts        worker process entry point (jobs + webhook sender)
   lib/loops.ts     the polling loop both workers use
