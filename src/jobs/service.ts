@@ -10,6 +10,7 @@ import { ApiError } from '../lib/errors.js';
 import type { Providers } from '../providers/index.js';
 import type { Storage } from '../storage/s3.js';
 import { toPublicGeneration, type Generation } from './view.js';
+import { recordGenerationEvent } from '../webhooks/events.js';
 
 export interface CreateInput {
   prompt: string;
@@ -179,6 +180,7 @@ export async function cancelGeneration(db: DB, accountId: string, id: string): P
       throw new ApiError(409, 'generation_not_cancelable', `Generation is already ${existing.status}`);
     }
     await refundGeneration(tx, accountId, id);
+    await recordGenerationEvent(tx, job, 'generation.canceled');
     return job;
   });
 }

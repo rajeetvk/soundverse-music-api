@@ -33,6 +33,18 @@ const schema = z.object({
   LIVE_PROVIDER: z.enum(['mock']).default('mock'),
   MOCK_LATENCY_MS: z.coerce.number().int().nonnegative().default(3000),
   MOCK_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0),
+
+  // Webhooks
+  // Lets webhook URLs point at localhost and private networks, so you can
+  // receive webhooks on your own machine while developing. NEVER turn this on
+  // in production: it re-opens SSRF to your internal network. (Cloud metadata
+  // addresses like 169.254.169.254 stay blocked even when it is on.)
+  WEBHOOK_ALLOW_PRIVATE_URLS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  WEBHOOK_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+  WEBHOOK_CONCURRENCY: z.coerce.number().int().positive().default(2),
 });
 
 export type Config = z.infer<typeof schema>;

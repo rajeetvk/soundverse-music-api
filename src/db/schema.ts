@@ -198,3 +198,78 @@ export const idempotencyKeys = pgTable(
   },
   (t) => [primaryKey({ columns: [t.accountId, t.key] })],
 );
+
+// ---- Webhooks ---------------------------------------------------------------
+
+// Where an account wants events sent. An endpoint belongs to one mode: a test
+// key registers test endpoints, which only hear about test jobs (and the same
+// for live), so test traffic never reaches a production receiver.
+export const webhookEndpoints = pgTable(
+  'webhook_endpoints',
+  {
+    id: text('id').primaryKey(), // we_<24 hex>
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    mode: text('mode', { enum: ['test', 'live'] }).notNull(),
+    url: text('url').notNull(),
+    description: text('description'),
+    events: text('events').array().notNull(),
+    // Used to sign every delivery (HMAC-SHA256). We need the secret itself to
+    // sign, so unlike API keys it can't be stored as a hash. See SECURITY.md.
+    secret: text('secret').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    // Deleting is a soft delete, so old deliveries still point at a real row.
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('webhook_endpoints_account_idx').on(t.accountId),
+    check('webhook_endpoints_mode_check', sql`${t.mode} in ('test', 'live')`),
+  ],
+);
+
+// One row per thing that happened (a job finished). The id is stable across
+// every retry, so receivers can use it to ignore duplicates.
+export const webhookEvents = pgTable('webhook_events', {
+  id: text('id').primaryKey(), // evt_<24 hex>
+  accountId: uuid('account_id')
+    .notNull()
+    .references(() => accounts.id),
+  type: text('type').notNull(), // generation.succeeded | generation.failed | generation.canceled
+  generationId: text('generation_id')
+    .notNull()
+    .references(() => generations.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// One row per (event, endpoint): the delivery queue. Works like the
+// generations queue: workers claim rows with FOR UPDATE SKIP LOCKED and a lease.
+export const webhookDeliveries = pgTable(
+  'webhook_deliveries',
+  {
+    id: text('id').primaryKey(), // whd_<24 hex>
+    eventId: text('event_id')
+      .notNull()
+      .references(() => webhookEvents.id),
+    endpointId: text('endpoint_id')
+      .notNull()
+      .references(() => webhookEndpoints.id),
+    status: text('status', { enum: ['pending', 'delivering', 'succeeded', 'failed', 'canceled'] }).notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+    lastStatusCode: integer('last_status_code'),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('webhook_deliveries_event_endpoint_idx').on(t.eventId, t.endpointId),
+    index('webhook_deliveries_queue_idx').on(t.status, t.nextAttemptAt),
+    index('webhook_deliveries_endpoint_idx').on(t.endpointId, t.createdAt),
+    check(
+      'webhook_deliveries_status_check',
+      sql`${t.status} in ('pending', 'delivering', 'succeeded', 'failed', 'canceled')`,
+    ),
+  ],
+);

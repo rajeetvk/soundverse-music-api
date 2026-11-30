@@ -56,6 +56,13 @@ services:
       S3_ACCESS_KEY: rustfsadmin
       S3_SECRET_KEY: rustfsadmin
       S3_PUBLIC_ENDPOINT: http://localhost:9000
+      # Off by default: webhooks may only go to the public internet. Set
+      # WEBHOOK_ALLOW_PRIVATE_URLS=true in .env to receive them on your own
+      # machine (http://host.docker.internal:4242/...) while developing.
+      WEBHOOK_ALLOW_PRIVATE_URLS: ${WEBHOOK_ALLOW_PRIVATE_URLS:-false}
+    # So host.docker.internal (your machine) resolves on Linux too; Docker Desktop has it built in.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "3000:3000"
     depends_on:
@@ -66,13 +73,15 @@ services:
       rustfs:
         condition: service_started
 
-  # Runs generation jobs. Same image, different command. Scale with
+  # Runs generation jobs and sends webhooks. Same image, different command. Scale with
   # `docker compose up --scale worker=3`: workers share the queue safely.
   worker:
     build: .
     command: ["node", "dist/worker.js"]
     environment:
       <<: *app-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       app:
         condition: service_started # the app runs the migrations on start
