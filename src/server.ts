@@ -1,6 +1,7 @@
 import { loadConfig } from './config.js';
 import { createDb } from './db/client.js';
 import { createRedis } from './lib/redis.js';
+import { createUrlGuard } from './webhooks/url-guard.js';
 import { buildApp } from './app.js';
 import { createServices } from './services.js';
 
@@ -23,6 +24,7 @@ const app = buildApp({
   logLevel: config.LOG_LEVEL,
   authRateLimitPerMinute: config.AUTH_RATE_LIMIT_PER_MINUTE,
   adminToken: config.ADMIN_TOKEN,
+  urlGuard: createUrlGuard({ allowPrivate: config.WEBHOOK_ALLOW_PRIVATE_URLS }),
 });
 
 // Close connections cleanly on Ctrl+C or `docker compose down`.

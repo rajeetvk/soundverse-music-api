@@ -43,6 +43,13 @@
       "when": 1796026382189,
       "tag": "0005_generations_and_idempotency",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796027408947,
+      "tag": "0006_webhooks",
+      "breakpoints": true
     }
   ]
 }

@@ -102,3 +102,39 @@ The brief is deliberately incomplete in places. This file records each call that
 ## 16. Test keys never call a paid model
 
 - Test keys always use the mock provider, whatever `LIVE_PROVIDER` says, and are never charged. The mock has configurable latency and failure rate, fails "halfway" (after half the latency), and returns a real WAV file.
+
+## 17. Webhooks: an outbox in Postgres, sent by the worker
+
+- **Options:** send the webhook inline when a job finishes; push it onto a Redis queue; or write it to a table in the same transaction as the job's status change (a "transactional outbox") and have workers send from there.
+- **Choice:** the outbox. `webhook_events` (one row per job outcome) and `webhook_deliveries` (one row per event × endpoint) are written in the same transaction that marks the job `succeeded`, `failed` or `canceled`. The worker process runs a second set of loops that claim due deliveries with `FOR UPDATE SKIP LOCKED` and a lease, exactly like jobs.
+- **Trade-off:** sending is a little later than inline (up to the 500 ms poll). In exchange, a crash can never leave a finished job whose webhook was never queued. Postgres is still the only queue to explain.
+- **Delivery is at-least-once, not exactly-once.** If a worker dies after the receiver got the request but before we recorded it, the lease runs out and it's sent again. Receivers dedupe on the event `id`, which is stable across retries. No webhook system can promise exactly-once over HTTP. We say "at least once" and give the receiver the tool.
+- **Would change my mind:** thousands of deliveries a second. Then a dedicated queue would be worth the extra moving part.
+
+## 18. Webhook retries (scenario 10a: endpoint down for 10 minutes)
+
+- Any non-2xx answer, timeout (10 s) or connection error is retried after 30 s, 1 m, 2 m, 5 m, 10 m, 30 m, 1 h, 3 h, 6 h, 12 h and 24 h. That's 12 attempts over about 48 hours, then `failed`.
+- **Scenario 10a:** attempts at 0, 0.5, 1.5, 3.5 and 8.5 minutes fail. The 6th attempt, at 18.5 minutes, succeeds. The receiver gets the same event id each time and acts once. There's a test that simulates the clock.
+- Each attempt is **signed again with a fresh timestamp**, and the audio URL inside is freshly signed. So a retry a day later still verifies and still has a working link.
+- 4xx answers are retried too, because a receiver mid-deploy often returns 404. Not built: no jitter, and endpoints that fail for days aren't automatically disabled. Both would come next.
+
+## 19. Webhook signatures and replay (scenario 10b: a captured payload re-sent a day later)
+
+- `Soundverse-Signature: t=<unix>,v1=HMAC-SHA256(secret, "<t>.<raw body>")`, the same scheme Stripe uses, so developers already know it.
+- **Scenario 10b:** the replayed payload's `t` is a day old. A receiver following our docs (or `verifySignature()`) rejects anything older than 5 minutes, and changing `t` breaks the HMAC. A replay *within* 5 minutes is caught by the event-id dedupe. Both are shown in `examples/webhook-receiver.ts` and tested.
+- **Assumption:** the replay protection is the receiver's to enforce. We can't stop someone from POSTing to a customer's server, only make it detectable. We make that one function call.
+- One secret per endpoint (`whsec_...`), shown once at creation like API keys. To rotate it, register a new endpoint and delete the old one.
+
+## 20. SSRF (scenario 11: http://169.254.169.254/latest/meta-data/)
+
+- **Behaviour:** `422 webhook_url_forbidden` at registration. The same check runs again at delivery.
+- **What's blocked:** link-local (all of 169.254/16, which includes the AWS/GCP/Azure metadata service), `0.0.0.0/8`, loopback, the private networks (10/8, 172.16/12, 192.168/16, 100.64/10), multicast, reserved ranges, IPv6 loopback, link-local and unique-local, and AWS's IPv6 metadata address. Also any IPv4 address wrapped in IPv6 (`::ffff:169.254.169.254`, NAT64), and the encoded spellings (`http://2852039166/`, hex), which the URL parser normalizes before the check. Non-http(s) schemes and `user:pass@` URLs are invalid.
+- **DNS rebinding:** a hostname can resolve to a public address at registration and to 169.254.169.254 a minute later. So the real check is inside the HTTP client's DNS `lookup`: the address we check is the address we connect to. If *any* address a name resolves to is internal, the whole name is refused. There's a test with a resolver that changes its answer.
+- **Redirects are never followed** (a 302 to the metadata address is just a failed attempt).
+- **Development:** `WEBHOOK_ALLOW_PRIVATE_URLS=true` allows loopback and private ranges so you can receive webhooks on your laptop. Metadata and link-local stay blocked even then. It's off by default, including in `docker-compose.yml`.
+- **Not covered:** an egress proxy or network policy would be the stronger, belt-and-braces layer in production. In code, this is as far as an app can go.
+
+## 21. Webhook endpoints belong to a mode
+
+- An endpoint created with a test key only receives test-job events, and the same for live. A test key can't list or delete live endpoints (404).
+- **Why:** test keys end up in CI logs and docs. A leaked test key shouldn't be able to silence or read production webhooks. The same rule stops a test key from creating live keys.

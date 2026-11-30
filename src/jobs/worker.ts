@@ -6,6 +6,8 @@ import type { Providers } from '../providers/index.js';
 import { ProviderError } from '../providers/types.js';
 import type { Storage } from '../storage/s3.js';
 import type { Generation } from './view.js';
+import { runLoops } from '../lib/loops.js';
+import { recordGenerationEvent } from '../webhooks/events.js';
 
 export interface WorkerDeps {
   db: DB;
@@ -72,18 +74,24 @@ export async function processNextJob(deps: WorkerDeps): Promise<boolean> {
     const key = `generations/${job.accountId}/${job.id}.${result.format}`;
     await deps.storage.put(key, result.audio, result.contentType);
 
-    const done = await deps.db
-      .update(generations)
-      .set({
-        status: 'succeeded',
-        outputKey: key,
-        outputFormat: result.format,
-        outputDurationSec: String(result.durationSec),
-        completedAt: new Date(),
-        leaseExpiresAt: null,
-      })
-      .where(fence)
-      .returning({ id: generations.id });
+    // Marking the job done and queuing its webhook happen in one transaction.
+    const done = await deps.db.transaction(async (tx) => {
+      const rows = await tx
+        .update(generations)
+        .set({
+          status: 'succeeded',
+          outputKey: key,
+          outputFormat: result.format,
+          outputDurationSec: String(result.durationSec),
+          completedAt: new Date(),
+          leaseExpiresAt: null,
+        })
+        .where(fence)
+        .returning({ id: generations.id });
+      // Only if OUR write landed: a canceled job already sent generation.canceled.
+      if (rows.length) await recordGenerationEvent(tx, job, 'generation.succeeded');
+      return rows;
+    });
     deps.log?.(done.length ? 'generation succeeded' : 'generation finished but was canceled or taken over', {
       id: job.id,
     });
@@ -117,33 +125,14 @@ async function failAndRefund(db: DB, job: Generation, fence: ReturnType<typeof a
       .set({ status: 'failed', errorCode: code, errorMessage: message, completedAt: new Date(), leaseExpiresAt: null })
       .where(fence)
       .returning({ id: generations.id });
-    if (failed.length) await refundGeneration(tx, job.accountId, job.id);
+    if (failed.length) {
+      await refundGeneration(tx, job.accountId, job.id);
+      await recordGenerationEvent(tx, job, 'generation.failed');
+    }
   });
 }
 
 // Runs `concurrency` loops that each take one job at a time.
 export function startWorker(deps: WorkerDeps, opts: { concurrency: number; idleMs?: number }) {
-  let stopping = false;
-  const idleMs = opts.idleMs ?? 500;
-  const loop = async () => {
-    while (!stopping) {
-      try {
-        const didWork = await processNextJob(deps);
-        if (!didWork) await new Promise((r) => setTimeout(r, idleMs));
-      } catch (err) {
-        // e.g. database restarting: wait and keep going
-        deps.log?.('worker loop error', { err: (err as Error).message });
-        await new Promise((r) => setTimeout(r, 2000));
-      }
-    }
-  };
-  const loops = Array.from({ length: opts.concurrency }, loop);
-  return {
-    // Finish the jobs in hand, then stop. A job cut off mid-way by a hard
-    // kill is retaken by another worker when its lease runs out.
-    async stop() {
-      stopping = true;
-      await Promise.all(loops);
-    },
-  };
+  return runLoops(() => processNextJob(deps), { ...opts, log: deps.log, name: 'generation' });
 }

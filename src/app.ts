@@ -13,6 +13,8 @@ import { adminRoutes } from './admin/routes.js';
 import { generationRoutes } from './jobs/routes.js';
 import type { Storage } from './storage/s3.js';
 import type { Providers } from './providers/index.js';
+import { webhookRoutes } from './webhooks/routes.js';
+import { createUrlGuard, type UrlGuard } from './webhooks/url-guard.js';
 
 export interface AppOptions {
   database: Database;
@@ -27,6 +29,8 @@ export interface AppOptions {
   rateLimitPrefix?: string;
   // Enables PATCH /v1/admin/accounts/:id/plan when set.
   adminToken?: string;
+  // SSRF checks for webhook URLs. Defaults to public internet only.
+  urlGuard?: UrlGuard;
 }
 
 // Builds the app without starting a server. Tests call this directly and
@@ -63,6 +67,7 @@ export function buildApp(opts: AppOptions) {
     providers: opts.providers,
     urlTtlSeconds: opts.audioUrlTtlSeconds ?? 3600,
   });
+  app.register(webhookRoutes, { ...deps, guard: opts.urlGuard ?? createUrlGuard({ allowPrivate: false }) });
   if (opts.adminToken) app.register(adminRoutes, { db: database.db, adminToken: opts.adminToken });
 
   return app;

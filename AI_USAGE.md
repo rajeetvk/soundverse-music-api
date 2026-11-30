@@ -74,6 +74,29 @@ How the concurrency tests were checked: I temporarily swapped the conditional `U
 
 19. **Signed URLs would have pointed at a host the browser can't reach.** Inside Docker, the app reaches storage at `http://rustfs:9000`, and a presigned URL is only valid for the host it was signed for. *Caught by:* the assistant during design. *Fix:* sign with `S3_PUBLIC_ENDPOINT` (`http://localhost:9000`).
 
+### Part 5: webhooks
+
+20. **Two test assertions that couldn't fail.** The first draft of the redirect test set `hitMetadata = false` and asserted it stayed false, but nothing ever set it to true. The scenario-10 test had a `filter` that compared each item with itself. Both always passed. *Caught by:* self-review, the same "does this line actually check anything?" pass as #17. *Fix:* deleted them. The redirect test now checks what really proves the redirect wasn't followed: the attempt is recorded as a `302` failure.
+
+21. **A test that broke because the test database is shared.** The "failed job sends generation.failed" test ran the worker up to 50 times but never put its own job at the front of the queue. Jobs left behind by other test files used up all 50 turns, and the event never appeared. This is the same mistake as the generation tests had before they got `runUntilDone`. *Caught by:* the test failing on the first run. *Fix:* move our job to the front each turn, like the other helpers do.
+
+22. **The example receiver read `PORT`,** the same variable the API server uses. Started from the same shell, it tried to take the API's port and crashed. *Caught by:* the end-to-end run (server, worker and receiver together). *Fix:* it reads `RECEIVER_PORT`.
+
+23. **An error message that read badly:** "169.254.169.254 resolves to 169.254.169.254". *Caught by:* the end-to-end run. *Fix:* IP-literal URLs get their own wording.
+
+24. **A design choice I almost got wrong: allowing private URLs in docker-compose by default.** It would make the local demo work with no setup. But reviewers run `docker compose up` and then attack it, and `http://127.0.0.1:5432` being accepted would look like (and be) an SSRF hole. *Decision:* off by default everywhere. You opt in with one line in `.env`, and metadata addresses stay blocked even then.
+
+How the webhook tests were checked (by breaking the code on purpose):
+- Removing the delivery-time check (both the pre-check and the DNS `lookup` hook) made the DNS rebinding test fail.
+- Removing only the pre-check left it passing, which proves the `lookup` hook alone is what stops rebinding.
+- Removing `FOR UPDATE SKIP LOCKED` from the delivery claim made "many senders at once: every delivery is sent exactly once" fail with duplicate sends.
+- Removing the IPv4-in-IPv6 unwrapping made the NAT64 case (`64:ff9b::a9fe:a9fe`) get through.
+
+An end-to-end run caught what the unit tests can't:
+- The receiver was down for the first attempt (`ECONNREFUSED`).
+- The worker logged "will retry in 30 s", and the second attempt arrived and verified.
+- A forged signature got `400`.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
@@ -82,13 +105,16 @@ These aren't bugs, but a reviewer should know about them:
 - **`last_used_at` is written on every authenticated request.** That's fine at this scale. At high traffic it should be throttled, for example to once a minute per key.
 - **`request.auth` is typed as always present**, even on routes without `requireAuth`. It's safe today because only protected routes read it.
 - **No limit on keys per account.** Each login creates a new key.
-- **Not built yet (brief Musts, planned for later parts):** a real music model for live keys (needs a provider API key; live keys use the mock and say so in `model`), email verification, a minimal dashboard, key rotation (scenario 3), webhooks (part 5), and the audit log (a Should).
+- **Not built yet (brief Musts, planned for later parts):** a real music model for live keys (needs a provider API key; live keys use the mock and say so in `model`), email verification, a minimal dashboard, key rotation (scenario 3), and the audit log (a Should).
 - **Overage is recorded but not invoiced.** `overage_credits` per period is what finance would bill. There's no price per overage credit and no Stripe yet.
 - **Requests with invalid keys aren't rate limited.** The limit is per account, and an invalid key has no account. A flood of bad keys still costs one indexed database lookup each. A per-IP limit on failed auth would close this.
 - **Rate-limit windows can allow a short burst of up to 2x the limit.** That's 60 requests at the end of one window plus 60 at the start of the next. A sliding window or token bucket would smooth this out.
 - **The client IP comes from the connection.** Behind a load balancer, Fastify's `trustProxy` must be enabled, or every user shares one IP for the sign-up/login limit.
 - **Rate limiting fails open.** If Redis is down, limits aren't enforced. This is a deliberate trade-off (availability over strictness), and `/health` reports `degraded`.
-- **Idempotency-Key is only on `POST /v1/generations`**, and stored keys never expire.
+- **Idempotency-Key is only on `POST /v1/generations`**, and stored keys never expire. `POST /v1/webhook_endpoints` doesn't accept it yet.
+- **Webhook secrets are stored in plain text.** We need the secret itself to sign deliveries, so it can't be hashed like an API key. Encrypting it with a key from the environment would protect it against a database leak alone.
+- **Slow webhook receivers can delay other accounts' webhooks.** Each send can take up to 10 s, and the sender has 2 loops by default. Ten endpoints that never answer could hold up everyone's deliveries. A per-endpoint concurrency cap, or a shorter timeout after repeated failures, would fix this.
+- **Webhook delivery is at least once.** A receiver must dedupe on the event id. See DECISIONS #17.
 - **Canceling a running job doesn't stop the provider call.** The result is discarded and the credits refunded, but the model's cost is still spent.
 - **If the S3 upload fails after the model succeeded,** the retry calls the model again (cost). Caching the audio before upload would avoid this.
 - **Polling counts toward the hourly rate limit.** See DECISIONS.md #10.

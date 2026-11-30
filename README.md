@@ -99,6 +99,32 @@ curl http://localhost:3000/v1/generations/gen_... -H "authorization: Bearer sk_t
 - **Providers:** test keys always use the mock provider (configurable `MOCK_LATENCY_MS`, `MOCK_FAILURE_RATE`). Live keys use `LIVE_PROVIDER`, which is currently only `mock`. A real model is coming; see the status table.
 - **Audio** is stored in S3-compatible storage. `audio_url` is a signed URL that expires after `AUDIO_URL_TTL_SECONDS` (default 1 hour), and is re-signed on every read.
 
+### Webhooks
+
+Register a URL and get told when a job finishes, instead of polling.
+
+```bash
+curl -X POST http://localhost:3000/v1/webhook_endpoints \
+  -H "authorization: Bearer sk_test_..." -H "content-type: application/json" \
+  -d '{"url":"https://example.com/webhooks"}'
+# 201 {"id":"we_...","url":"...","mode":"test","events":[...],"secret":"whsec_..."}   <- secret shown once
+```
+
+- `POST`, `GET` and `DELETE /v1/webhook_endpoints` (scope `webhooks:manage`), plus `GET /v1/webhook_endpoints/{id}/deliveries` to see each attempt and its error. At most 10 endpoints per account.
+- **Events:** `generation.succeeded`, `generation.failed` and `generation.canceled`. Pick some with `"events": [...]`, or get all three by default. Test jobs go to endpoints made with a test key, and live jobs to ones made with a live key.
+- **Body:** `{"id":"evt_...","object":"event","type":"generation.succeeded","created_at":"...","data":{"object":{ ...the generation... }}}`. The event `id` is the same on every retry, so use it to ignore duplicates.
+- **Signature:** the `Soundverse-Signature: t=<unix seconds>,v1=<hex>` header, where `v1 = HMAC-SHA256(secret, "<t>.<raw body>")`. Reject signatures that don't match, or whose `t` is more than 5 minutes old. `verifySignature()` in `src/webhooks/signature.ts` does both.
+- **Retries:** any answer other than 2xx, or no answer within 10 s, is retried after 30 s, 1 m, 2 m, 5 m, 10 m, 30 m, 1 h, 3 h, 6 h, 12 h and 24 h. That's 12 attempts over about two days, and then the delivery is marked `failed`. Redirects are not followed.
+- **Allowed URLs:** `http(s)` URLs on the public internet only. Loopback, private networks and cloud metadata addresses (`169.254.169.254`) get `422 webhook_url_forbidden`. They're checked when the endpoint is registered, and again on the exact address used for each delivery.
+
+**Try it locally:** add `WEBHOOK_ALLOW_PRIVATE_URLS=true` to `.env` and restart with `docker compose up -d`. Register `http://host.docker.internal:4242/webhooks`, then run the receiver with the secret:
+
+```bash
+WEBHOOK_SECRET=whsec_... npx tsx examples/webhook-receiver.ts
+# PowerShell: $env:WEBHOOK_SECRET="whsec_..."; npx tsx examples/webhook-receiver.ts
+# VERIFIED generation.succeeded evt_...: gen_... is succeeded
+```
+
 ### Errors
 
 Every error has one shape, and its `request_id` matches the `x-request-id` response header:
@@ -147,8 +173,10 @@ src/
   jobs/            generations API, service, worker (Postgres queue with leases)
   providers/       music provider interface + mock provider
   storage/         S3 storage and signed URLs
-  worker.ts        worker process entry point
-  webhooks/        coming next
+  worker.ts        worker process entry point (jobs + webhook sender)
+  lib/loops.ts     the polling loop both workers use
+  webhooks/        endpoints API, SSRF guard (url-guard.ts), signing, outbox + sender
 drizzle/           generated SQL migrations
+examples/          webhook-receiver.ts: verifies signatures, ignores duplicates
 test/              Vitest tests
 ```
