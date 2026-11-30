@@ -26,17 +26,19 @@ services:
       timeout: 3s
       retries: 20
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  # S3-compatible object storage for generated audio. RustFS is a drop-in
+  # replacement for MinIO, whose Docker images are no longer published.
+  rustfs:
+    image: rustfs/rustfs:1.0.7
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin
+      RUSTFS_CONSOLE_ENABLE: "true"
     ports:
       - "9000:9000" # S3 API
       - "9001:9001" # web console
     volumes:
-      - miniodata:/data
+      - s3data:/data
 
   app:
     build: .
@@ -47,10 +49,10 @@ services:
       # Inside compose, services reach each other by service name, not localhost
       DATABASE_URL: postgres://soundverse:soundverse@postgres:5432/soundverse
       REDIS_URL: redis://redis:6379
-      S3_ENDPOINT: http://minio:9000
+      S3_ENDPOINT: http://rustfs:9000
       S3_BUCKET: audio
-      S3_ACCESS_KEY: minioadmin
-      S3_SECRET_KEY: minioadmin
+      S3_ACCESS_KEY: rustfsadmin
+      S3_SECRET_KEY: rustfsadmin
     ports:
       - "3000:3000"
     depends_on:
@@ -58,9 +60,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
+      rustfs:
         condition: service_started
 
 volumes:
   pgdata:
-  miniodata:
+  s3data:

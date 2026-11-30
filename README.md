@@ -4,7 +4,7 @@ Self-serve developer API for AI music generation. Work in progress: this is the 
 
 ## Stack
 
-TypeScript, Fastify, Postgres (Drizzle ORM), Redis, MinIO (S3-compatible storage), Vitest, Docker Compose.
+TypeScript, Fastify, Postgres (Drizzle ORM), Redis, RustFS (S3-compatible storage, drop-in for MinIO), Vitest, Docker Compose.
 
 ## Run everything with Docker
 
@@ -14,14 +14,14 @@ curl http://localhost:3000/health
 # {"status":"ok","db":"ok"}
 ```
 
-The app container applies database migrations on start. MinIO's console is at http://localhost:9001 (minioadmin / minioadmin).
+The app container applies database migrations on start. The storage console (RustFS) is at http://localhost:9001 (rustfsadmin / rustfsadmin).
 
 ## Run the API on your machine (faster for development)
 
 ```bash
 npm install
 cp .env.example .env
-docker compose up -d postgres redis minio   # just the dependencies
+docker compose up -d postgres redis rustfs   # just the dependencies
 npm run db:migrate                          # create tables
 npm run dev                                 # API on http://localhost:3000, restarts on save
 ```
