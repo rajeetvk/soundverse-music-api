@@ -1,11 +1,12 @@
-import { describe, it, expect } from 'vitest';
-import { buildApp } from '../src/app.js';
+import { afterAll, describe, expect, it } from 'vitest';
+import { createTestApp, createTestDatabase } from './helpers.js';
 
-// These tests swap the real database ping for a fake one, so they run
-// without Postgres. app.inject() sends a request without opening a port.
+const database = createTestDatabase();
+afterAll(() => database.close());
+
 describe('GET /health', () => {
   it('returns 200 when the database answers', async () => {
-    const app = buildApp({ logLevel: 'silent', pingDb: async () => {} });
+    const app = createTestApp(database);
 
     const res = await app.inject({ method: 'GET', url: '/health' });
 
@@ -15,9 +16,10 @@ describe('GET /health', () => {
   });
 
   it('returns 503 when the database is down', async () => {
-    const app = buildApp({
-      logLevel: 'silent',
-      pingDb: async () => {
+    // Same database object, but with ping replaced by one that always fails.
+    const app = createTestApp({
+      ...database,
+      ping: async () => {
         throw new Error('connection refused');
       },
     });

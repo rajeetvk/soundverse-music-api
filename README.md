@@ -26,6 +26,45 @@ npm run db:migrate                          # create tables
 npm run dev                                 # API on http://localhost:3000, restarts on save
 ```
 
+## Try the API
+
+```bash
+# 1. Sign up. The response contains your first API key (sk_test_...). It is shown only once.
+curl -X POST http://localhost:3000/v1/accounts \
+  -H "content-type: application/json" \
+  -d '{"email":"you@example.com","password":"a-long-password"}'
+
+# 2. Use the key
+curl http://localhost:3000/v1/me -H "authorization: Bearer sk_test_..."
+
+# 3. Create a narrower key, list keys, revoke one
+curl -X POST http://localhost:3000/v1/keys -H "authorization: Bearer sk_test_..." \
+  -H "content-type: application/json" -d '{"name":"CI","scopes":["generations:write"]}'
+curl http://localhost:3000/v1/keys -H "authorization: Bearer sk_test_..."
+curl -X DELETE http://localhost:3000/v1/keys/<key id> -H "authorization: Bearer sk_test_..."
+
+# 4. Get a live key (requires your password)
+curl -X POST http://localhost:3000/v1/auth/login -H "content-type: application/json" \
+  -d '{"email":"you@example.com","password":"a-long-password","mode":"live"}'
+```
+
+### API keys
+
+- Keys look like `sk_test_...` or `sk_live_...`. Only a SHA-256 hash is stored; the full key is returned once, at creation.
+- Send keys as `Authorization: Bearer <key>`.
+- Scopes: `generations:write`, `generations:read`, `usage:read`, `webhooks:manage`, `keys:manage`.
+- A key can only create keys with scopes it already has. A test key cannot create a live key; the first live key comes from logging in with your password.
+- Revoked keys stop working immediately.
+
+## Tests
+
+Tests run against a real Postgres, in a separate `soundverse_test` database that is created automatically:
+
+```bash
+docker compose up -d postgres
+npm test
+```
+
 ## Scripts
 
 | Command | What it does |
@@ -46,7 +85,10 @@ src/
   config.ts        reads and validates environment variables
   routes/health.ts GET /health
   db/              Drizzle schema, connection, migration runner
-  auth/ keys/ billing/ jobs/ providers/ webhooks/   feature modules (coming next)
+  lib/errors.ts    one error format for the whole API
+  auth/            sign-up, login, password hashing, API key check (requireAuth)
+  keys/            key generation, scopes, key management routes
+  billing/ jobs/ providers/ webhooks/   coming next
 drizzle/           generated SQL migrations
 test/              Vitest tests
 ```

@@ -4,7 +4,7 @@ import { buildApp } from './app.js';
 
 const config = loadConfig();
 const database = createDb(config.DATABASE_URL);
-const app = buildApp({ logLevel: config.LOG_LEVEL, pingDb: database.ping });
+const app = buildApp({ database, logLevel: config.LOG_LEVEL });
 
 // Close connections cleanly on Ctrl+C or `docker compose down`.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

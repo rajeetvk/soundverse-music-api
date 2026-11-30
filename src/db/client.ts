@@ -24,4 +24,6 @@ export function createDb(databaseUrl: string) {
   };
 }
 
-export type Db = ReturnType<typeof createDb>;
+export type Database = ReturnType<typeof createDb>;
+// The Drizzle query object that routes use: db.select(), db.insert(), ...
+export type DB = Database['db'];
