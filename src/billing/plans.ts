@@ -1,18 +1,17 @@
-// Plans live in code, not the database: they change rarely, and changing one
-// should go through code review. Accounts store only the plan id.
-export const PLANS = {
-  free: {
-    name: 'Free',
-    monthlyCredits: 100, // granted on sign-up
-    requestsPerMinute: 60, // per account, across all its keys
-    maxConcurrentJobs: 2, // enforced in part 4 (generation jobs)
-  },
-  pro: {
-    name: 'Pro',
-    monthlyCredits: 2000,
-    requestsPerMinute: 600,
-    maxConcurrentJobs: 10,
-  },
-} as const;
+import { eq } from 'drizzle-orm';
+import type { DB, Tx } from '../db/client.js';
+import { accounts, plans } from '../db/schema.js';
 
-export type PlanId = keyof typeof PLANS;
+export type Plan = typeof plans.$inferSelect;
+
+// The account's current plan. Read fresh on every request (one indexed
+// join), so a plan change applies to the very next request.
+export async function getAccountPlan(db: DB | Tx, accountId: string): Promise<Plan> {
+  const [row] = await db
+    .select({ plan: plans })
+    .from(accounts)
+    .innerJoin(plans, eq(plans.id, accounts.planId))
+    .where(eq(accounts.id, accountId));
+  if (!row) throw new Error(`account ${accountId} not found`);
+  return row.plan;
+}

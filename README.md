@@ -56,18 +56,36 @@ curl -X POST http://localhost:3000/v1/auth/login -H "content-type: application/j
 - A key can only create keys with scopes it already has. A test key cannot create a live key; the first live key comes from logging in with your password.
 - Revoked keys stop working immediately.
 
-### Plans, credits and rate limits
+### Plans, allowance and rate limits
 
-| Plan | Credits on sign-up | Requests per minute | Concurrent jobs |
+Plans live in the `plans` table (seeded by migration `0003`), so plans and an account's plan can change without a deploy.
+
+| Limit | Sandbox | Starter | Growth |
 | --- | --- | --- | --- |
-| free | 100 | 60 | 2 |
-| pro | 2000 | 600 | 10 |
+| Monthly allowance (credits) | 0, test keys only | 200 | 2,000 |
+| Parallel generations | 1 | 3 | 10 |
+| Requests per hour | 60 | 300 | 2,000 |
+| Requests per day | 500 | 3,000 | 30,000 |
+| Licenses | royalty_free | royalty_free, sync | royalty_free, sync, full_ownership |
+| Beyond allowance | n/a | hard stop (402) | allowed, recorded as overage |
 
-- `GET /v1/usage` shows your plan and credit balance. `GET /v1/usage/ledger` shows every credit change, newest first (`?limit=20&before=<id>` to page).
-- Credits are spent by live-mode generations (part 4). Test mode is free.
-- Every credit change is one transaction: a conditional balance update plus an append-only ledger row. The balance can't go below zero, even with many requests at once (see `test/credits.test.ts`). Postgres rejects any UPDATE, DELETE or TRUNCATE on `credit_ledger`.
-- Rate limits are counted per account in Redis. Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, and a 429 response also has `Retry-After`. Sign-up and login are limited per IP (`AUTH_RATE_LIMIT_PER_MINUTE`, default 10).
+- Cost per generation: royalty_free 1, sync 6, full_ownership 14, multiplied by each started 60 seconds of audio.
+- The allowance is per calendar month (UTC), resets on the 1st, and does not roll over. Test keys never use allowance.
+- New accounts start on Sandbox. To change a plan: `PATCH /v1/admin/accounts/{id}/plan` with header `x-admin-token: $ADMIN_TOKEN` and body `{"plan":"starter"}`.
+- `GET /v1/usage` returns the plan, the period, allowance used and remaining, overage, and usage per day and per key. `GET /v1/usage/ledger` lists every charge and refund, newest first.
+- Every charge is one conditional `UPDATE` on the account's monthly usage row plus an append-only ledger row, in one transaction, so concurrent requests can't overspend. Postgres rejects any UPDATE, DELETE or TRUNCATE on `credit_ledger`.
+- Rate limits are per account (all keys share them), hourly and daily, counted in Redis. Responses carry `X-RateLimit-Limit-Hour`, `X-RateLimit-Remaining-Hour`, `X-RateLimit-Limit-Day`, `X-RateLimit-Remaining-Day`, plus `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` for the tightest window, and `Retry-After` on 429. Sign-up and login are limited per IP (`AUTH_RATE_LIMIT_PER_MINUTE`, default 10).
 - If Redis is down, requests are allowed without rate limiting, and `/health` reports `"status": "degraded"`.
+
+### Errors
+
+Every error has one shape, and its `request_id` matches the `x-request-id` response header:
+
+```json
+{ "error": { "type": "rate_limit_error", "code": "hourly_rate_limit_exceeded", "message": "...", "request_id": "req_..." } }
+```
+
+Types: `invalid_request_error` (400/404/409), `authentication_error` (401), `billing_error` (402), `permission_error` (403), `rate_limit_error` (429), `api_error` (500).
 
 ## Tests
 
@@ -101,7 +119,8 @@ src/
   lib/errors.ts    one error format for the whole API
   auth/            sign-up, login, password hashing, API key check (requireAuth)
   keys/            key generation, scopes, key management routes
-  billing/         plans, credit ledger, usage routes
+  billing/         plans, pricing, monthly allowance, ledger, usage routes
+  admin/           plan changes (operator only)
   lib/rate-limit.ts, lib/redis.ts   Redis rate limiting
   jobs/ providers/ webhooks/   coming next
 drizzle/           generated SQL migrations

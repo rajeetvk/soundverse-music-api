@@ -55,3 +55,28 @@ describe('GET /health', () => {
     await app.close();
   });
 });
+
+describe('error format', () => {
+  it('every error has type, code, message and a request_id matching the x-request-id header', async () => {
+    const app = createTestApp(database, redis);
+    const res = await app.inject({ method: 'GET', url: '/v1/me' });
+
+    expect(res.statusCode).toBe(401);
+    const { error } = res.json();
+    expect(error).toEqual({
+      type: 'authentication_error',
+      code: 'unauthorized',
+      message: expect.any(String),
+      request_id: expect.stringMatching(/^req_[0-9a-f]{24}$/),
+    });
+    expect(res.headers['x-request-id']).toBe(error.request_id);
+    await app.close();
+  });
+
+  it('ignores a request id sent by the client', async () => {
+    const app = createTestApp(database, redis);
+    const res = await app.inject({ method: 'GET', url: '/nope', headers: { 'request-id': 'evil' } });
+    expect(res.json().error.request_id).toMatch(/^req_/);
+    await app.close();
+  });
+});

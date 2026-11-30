@@ -1,28 +1,49 @@
 import { sql } from 'drizzle-orm';
-import { pgTable, uuid, text, timestamp, index, check, integer, bigserial, uniqueIndex } from 'drizzle-orm/pg-core';
+import {
+  pgTable,
+  uuid,
+  text,
+  timestamp,
+  index,
+  check,
+  integer,
+  bigserial,
+  boolean,
+  primaryKey,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
 
 // Tables are defined here in TypeScript. `npm run db:generate` compares this
 // file with the existing migrations and writes a new SQL migration for any change.
 
-export const accounts = pgTable(
-  'accounts',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    email: text('email').notNull().unique(),
-    // Never the password itself: a salted scrypt hash (see src/auth/password.ts).
-    passwordHash: text('password_hash').notNull(),
-    plan: text('plan', { enum: ['free', 'pro'] }).notNull().default('free'),
-    // Live-mode credits. Always equal to the sum of this account's rows in
-    // credit_ledger; kept here so a debit is one fast, lockable row update.
-    creditBalance: integer('credit_balance').notNull().default(0),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [
-    check('accounts_plan_check', sql`${t.plan} in ('free', 'pro')`),
-    // Last line of defence: even buggy code can't push a balance below zero.
-    check('accounts_credit_balance_nonnegative', sql`${t.creditBalance} >= 0`),
-  ],
-);
+// Plans are rows, not code, so an account's plan (or a plan's limits) can be
+// changed without a deploy. Seeded by migration 0004.
+export const plans = pgTable('plans', {
+  id: text('id').primaryKey(), // 'sandbox' | 'starter' | 'growth'
+  name: text('name').notNull(),
+  monthlyCredits: integer('monthly_credits').notNull(),
+  maxParallel: integer('max_parallel').notNull(), // enforced in part 4 (jobs)
+  requestsPerHour: integer('requests_per_hour').notNull(),
+  requestsPerDay: integer('requests_per_day').notNull(),
+  licenses: text('licenses').array().notNull(),
+  // Growth may go past its allowance (billed as overage). Others hard-stop.
+  overageAllowed: boolean('overage_allowed').notNull(),
+  // Sandbox is "test keys only": live keys can't be created or used.
+  liveModeAllowed: boolean('live_mode_allowed').notNull(),
+});
+
+export const accounts = pgTable('accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  email: text('email').notNull().unique(),
+  // Never the password itself: a salted scrypt hash (see src/auth/password.ts).
+  passwordHash: text('password_hash').notNull(),
+  // New self-serve accounts start on Sandbox.
+  planId: text('plan_id')
+    .notNull()
+    .default('sandbox')
+    .references(() => plans.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const apiKeys = pgTable(
   'api_keys',
@@ -52,35 +73,61 @@ export const apiKeys = pgTable(
   ],
 );
 
-// Append-only history of every credit change. Rows are never updated or
-// deleted (a database trigger enforces this, see migration 0004), so the
-// ledger is a full audit trail: balance = sum(amount).
+// One row per account per calendar month (UTC), e.g. period '2026-11'.
+// Allowance isn't stored here: it's read from the account's *current* plan at
+// the moment of each charge, so a plan change takes effect immediately.
+// A new month means a new row starting at 0, which is how the allowance
+// resets with no rollover.
+export const usagePeriods = pgTable(
+  'usage_periods',
+  {
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    period: text('period').notNull(),
+    creditsUsed: integer('credits_used').notNull().default(0),
+    // Part of creditsUsed that went beyond the allowance (Growth only): what finance bills.
+    overageCredits: integer('overage_credits').notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.period] }),
+    check('usage_periods_nonnegative', sql`${t.creditsUsed} >= 0 and ${t.overageCredits} >= 0`),
+  ],
+);
+
+// Append-only record of every credit charge and refund. Rows are never
+// updated or deleted (a trigger enforces it, migration 0004). For any account
+// and period: usage_periods.credits_used = sum(credit_ledger.credits).
 export const creditLedger = pgTable(
   'credit_ledger',
   {
     id: bigserial('id', { mode: 'number' }).primaryKey(),
-    // No cascade: the ledger is permanent, so an account with credit history
-    // can't be hard-deleted by accident.
+    // No cascade: an account with billing history can't be hard-deleted by accident.
     accountId: uuid('account_id')
       .notNull()
       .references(() => accounts.id),
-    // Positive adds credits (grant, refund), negative spends them (generation).
-    amount: integer('amount').notNull(),
-    reason: text('reason', { enum: ['plan_grant', 'generation', 'refund', 'adjustment'] }).notNull(),
-    // What caused the entry, e.g. a generation job id. With reason, it makes
-    // an entry unique, so the same job can never be charged or refunded twice.
+    period: text('period').notNull(),
+    entryType: text('entry_type', { enum: ['generation', 'refund', 'adjustment'] }).notNull(),
+    // Positive = credits consumed, negative = credits given back.
+    credits: integer('credits').notNull(),
+    // How much of `credits` was beyond the allowance (billable overage).
+    overageCredits: integer('overage_credits').notNull().default(0),
+    license: text('license'),
+    durationSec: integer('duration_sec'),
+    // What caused the entry, e.g. a generation job id. Unique per entry type,
+    // so the same job can never be charged, or refunded, twice.
     referenceId: text('reference_id'),
-    // Balance right after this entry: handy for statements and for checking
-    // the ledger and the cached balance agree.
-    balanceAfter: integer('balance_after').notNull(),
+    // Which key made the request, for per-key usage.
+    apiKeyId: uuid('api_key_id').references(() => apiKeys.id),
+    usedAfter: integer('used_after').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index('credit_ledger_account_id_idx').on(t.accountId, t.id),
-    uniqueIndex('credit_ledger_reason_reference_unique')
-      .on(t.accountId, t.reason, t.referenceId)
+    index('credit_ledger_account_period_idx').on(t.accountId, t.period, t.id),
+    uniqueIndex('credit_ledger_type_reference_unique')
+      .on(t.accountId, t.entryType, t.referenceId)
       .where(sql`${t.referenceId} is not null`),
-    check('credit_ledger_amount_nonzero', sql`${t.amount} <> 0`),
-    check('credit_ledger_reason_check', sql`${t.reason} in ('plan_grant', 'generation', 'refund', 'adjustment')`),
+    check('credit_ledger_credits_nonzero', sql`${t.credits} <> 0`),
+    check('credit_ledger_entry_type_check', sql`${t.entryType} in ('generation', 'refund', 'adjustment')`),
   ],
 );

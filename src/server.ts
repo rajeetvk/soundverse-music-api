@@ -15,6 +15,7 @@ const app = buildApp({
   redis,
   logLevel: config.LOG_LEVEL,
   authRateLimitPerMinute: config.AUTH_RATE_LIMIT_PER_MINUTE,
+  adminToken: config.ADMIN_TOKEN,
 });
 
 // Close connections cleanly on Ctrl+C or `docker compose down`.

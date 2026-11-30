@@ -1,6 +1,6 @@
 {
-  "id": "36716c39-b942-4e98-9329-5f6ddf22ef12",
-  "prevId": "7bf9a758-2bf8-40b0-a29b-3f037ea091e4",
+  "id": "b93a629b-c90f-4bc3-a707-cf52fb600a67",
+  "prevId": "1ed7bbe0-d58f-44aa-a134-056ea351acdf",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -27,19 +27,12 @@
           "primaryKey": false,
           "notNull": true
         },
-        "plan": {
-          "name": "plan",
+        "plan_id": {
+          "name": "plan_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "default": "'free'"
-        },
-        "credit_balance": {
-          "name": "credit_balance",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
+          "default": "'sandbox'"
         },
         "created_at": {
           "name": "created_at",
@@ -50,7 +43,21 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
+      "foreignKeys": {
+        "accounts_plan_id_plans_id_fk": {
+          "name": "accounts_plan_id_plans_id_fk",
+          "tableFrom": "accounts",
+          "columnsFrom": [
+            "plan_id"
+          ],
+          "tableTo": "plans",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "accounts_email_unique": {
@@ -62,16 +69,7 @@
         }
       },
       "policies": {},
-      "checkConstraints": {
-        "accounts_plan_check": {
-          "name": "accounts_plan_check",
-          "value": "\"accounts\".\"plan\" in ('free', 'pro')"
-        },
-        "accounts_credit_balance_nonnegative": {
-          "name": "accounts_credit_balance_nonnegative",
-          "value": "\"accounts\".\"credit_balance\" >= 0"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.api_keys": {
@@ -208,17 +206,42 @@
           "primaryKey": false,
           "notNull": true
         },
-        "amount": {
-          "name": "amount",
+        "period": {
+          "name": "period",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "entry_type": {
+          "name": "entry_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "credits": {
+          "name": "credits",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
-        "reason": {
-          "name": "reason",
+        "overage_credits": {
+          "name": "overage_credits",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "license": {
+          "name": "license",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "duration_sec": {
+          "name": "duration_sec",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
         },
         "reference_id": {
           "name": "reference_id",
@@ -226,8 +249,14 @@
           "primaryKey": false,
           "notNull": false
         },
-        "balance_after": {
-          "name": "balance_after",
+        "api_key_id": {
+          "name": "api_key_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "used_after": {
+          "name": "used_after",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
@@ -241,11 +270,17 @@
         }
       },
       "indexes": {
-        "credit_ledger_account_id_idx": {
-          "name": "credit_ledger_account_id_idx",
+        "credit_ledger_account_period_idx": {
+          "name": "credit_ledger_account_period_idx",
           "columns": [
             {
               "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "period",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -262,8 +297,8 @@
           "method": "btree",
           "concurrently": false
         },
-        "credit_ledger_reason_reference_unique": {
-          "name": "credit_ledger_reason_reference_unique",
+        "credit_ledger_type_reference_unique": {
+          "name": "credit_ledger_type_reference_unique",
           "columns": [
             {
               "expression": "account_id",
@@ -272,7 +307,7 @@
               "nulls": "last"
             },
             {
-              "expression": "reason",
+              "expression": "entry_type",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -304,19 +339,165 @@
           ],
           "onUpdate": "no action",
           "onDelete": "no action"
+        },
+        "credit_ledger_api_key_id_api_keys_id_fk": {
+          "name": "credit_ledger_api_key_id_api_keys_id_fk",
+          "tableFrom": "credit_ledger",
+          "columnsFrom": [
+            "api_key_id"
+          ],
+          "tableTo": "api_keys",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "credit_ledger_amount_nonzero": {
-          "name": "credit_ledger_amount_nonzero",
-          "value": "\"credit_ledger\".\"amount\" <> 0"
+        "credit_ledger_credits_nonzero": {
+          "name": "credit_ledger_credits_nonzero",
+          "value": "\"credit_ledger\".\"credits\" <> 0"
         },
-        "credit_ledger_reason_check": {
-          "name": "credit_ledger_reason_check",
-          "value": "\"credit_ledger\".\"reason\" in ('plan_grant', 'generation', 'refund', 'adjustment')"
+        "credit_ledger_entry_type_check": {
+          "name": "credit_ledger_entry_type_check",
+          "value": "\"credit_ledger\".\"entry_type\" in ('generation', 'refund', 'adjustment')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.plans": {
+      "name": "plans",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "monthly_credits": {
+          "name": "monthly_credits",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "max_parallel": {
+          "name": "max_parallel",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "requests_per_hour": {
+          "name": "requests_per_hour",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "requests_per_day": {
+          "name": "requests_per_day",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "licenses": {
+          "name": "licenses",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "overage_allowed": {
+          "name": "overage_allowed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "live_mode_allowed": {
+          "name": "live_mode_allowed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.usage_periods": {
+      "name": "usage_periods",
+      "schema": "",
+      "columns": {
+        "account_id": {
+          "name": "account_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "period": {
+          "name": "period",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "credits_used": {
+          "name": "credits_used",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "overage_credits": {
+          "name": "overage_credits",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "usage_periods_account_id_accounts_id_fk": {
+          "name": "usage_periods_account_id_accounts_id_fk",
+          "tableFrom": "usage_periods",
+          "columnsFrom": [
+            "account_id"
+          ],
+          "tableTo": "accounts",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "usage_periods_account_id_period_pk": {
+          "name": "usage_periods_account_id_period_pk",
+          "columns": [
+            "account_id",
+            "period"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "usage_periods_nonnegative": {
+          "name": "usage_periods_nonnegative",
+          "value": "\"usage_periods\".\"credits_used\" >= 0 and \"usage_periods\".\"overage_credits\" >= 0"
         }
       },
       "isRLSEnabled": false

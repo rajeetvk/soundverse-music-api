@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { bearer, createTestContext, uniqueEmail } from './helpers.js';
+import { bearer, createTestContext, setPlan, uniqueEmail } from './helpers.js';
 
 const ctx = await createTestContext();
 const { app, database } = ctx;
@@ -87,7 +87,8 @@ describe('API key management', () => {
 
   it('gets a live key by logging in with the password, and that key can create live keys', async () => {
     const email = uniqueEmail();
-    await app.inject({ method: 'POST', url: '/v1/accounts', payload: { email, password: 'correct-horse' } });
+    const signup = await app.inject({ method: 'POST', url: '/v1/accounts', payload: { email, password: 'correct-horse' } });
+    await setPlan(database, signup.json().account.id, 'starter'); // Sandbox is test keys only
 
     const login = await app.inject({
       method: 'POST',

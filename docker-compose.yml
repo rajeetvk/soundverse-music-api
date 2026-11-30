@@ -48,6 +48,8 @@ services:
       LOG_LEVEL: info
       # Inside compose, services reach each other by service name, not localhost
       DATABASE_URL: postgres://soundverse:soundverse@postgres:5432/soundverse
+      # Local-only placeholder that enables the admin plan endpoint. Change it for any shared deployment.
+      ADMIN_TOKEN: local-dev-admin-token-change-me
       REDIS_URL: redis://redis:6379
       S3_ENDPOINT: http://rustfs:9000
       S3_BUCKET: audio

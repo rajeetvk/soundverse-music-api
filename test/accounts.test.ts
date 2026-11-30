@@ -94,6 +94,9 @@ describe('sign up and log in', () => {
 
     expect(wrongPassword.statusCode).toBe(401);
     expect(unknownEmail.statusCode).toBe(401);
-    expect(wrongPassword.json()).toEqual(unknownEmail.json());
+    // Same type, code and message (request_id differs per request, as it should).
+    const { request_id: _a, ...wrong } = wrongPassword.json().error;
+    const { request_id: _b, ...unknown } = unknownEmail.json().error;
+    expect(wrong).toEqual(unknown);
   });
 });

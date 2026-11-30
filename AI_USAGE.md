@@ -42,17 +42,29 @@ Found in the self-review after part 2 was done (all fixed, each with a test):
 
 11. **Sign-up wasn't atomic.** The account and its first key were two separate inserts. If the second failed, you'd get an account with no key. *Fix:* both now run in one `db.transaction`.
 
-### Part 3: plans, credits and rate limits
+### The biggest one: building from a summary instead of the brief
 
-12. **The ledger's foreign key contradicted "append-only".** The first draft used `ON DELETE CASCADE` from accounts to `credit_ledger`, the same as for API keys. Deleting an account would either have silently erased its financial history, or, once the append-only trigger existed, failed with a confusing trigger error. *Caught by:* the assistant, while writing the trigger. *Fix:* no cascade, so an account with credit history can't be hard-deleted by accident.
+16. **The assistant never read the assignment brief.** The brief was uploaded as a PDF, but parts 1 to 3 were built from a short summary of it. The first version of part 3 invented its own "free" and "pro" plans with a per-minute rate limit and a simple credit balance. *Caught by:* a second review pass that compared the PR against the brief's exact plans table. The assistant then read the full brief. *What had drifted:*
+    - **Plans:** the brief has Sandbox, Starter and Growth with specific limits, not free and pro. The brief also requires plans to be changeable without a deploy, and they were hard-coded.
+    - **Rate limits:** the brief asks for requests per hour and per day. We had per minute.
+    - **Credits:** credits must be priced per license (1, 6 or 14) times each started 60 seconds. The allowance must reset monthly with no rollover. Starter hard-stops and Growth allows billed overage. We had one flat balance granted once at sign-up.
+    - **Sandbox:** it is "test keys only". Nothing enforced that.
+    - **Errors:** every error must be `{error: {type, code, message, request_id}}`. Ours had no `type` and no `request_id`.
+    - **Musts from parts 1 and 2 that were missed:** email verification, a minimal dashboard, key rotation, and the audit log ("should"). These are now on the plan for later parts. They are listed under known gaps until they're built.
 
-13. **The append-only trigger missed TRUNCATE.** Row triggers (`BEFORE UPDATE OR DELETE ... FOR EACH ROW`) don't fire on `TRUNCATE`, which would wipe the whole table. *Fix:* a second, statement-level trigger for `TRUNCATE`.
+    *Fix:* part 3 was rebuilt against the brief, and its acceptance scenarios 5, 12 and 13 are tests (see `DECISIONS.md` for the behaviour chosen in each). *Lesson:* read the source document, not a summary, and check every requirement off against it before calling a part done.
 
-14. **Existing accounts would have had 0 credits.** The migration added `credit_balance` with a default of 0, so accounts created while testing part 2 (including my local one) got no sign-up grant and no ledger entry. *Caught by:* checking the migration against my dev database, which already had an account. *Fix:* migration `0004` backfills a `plan_grant` ledger entry and balance for accounts with no ledger history.
+### Part 3: plans, allowance and rate limits
 
-15. **The first rate-limit design would have made tests flaky.** The plan was a fixed window per calendar minute (`rl:account:<minute>`). A test that makes 61 requests across a minute boundary would see the counter reset and pass the 61st request. *Fix:* the window starts at the first request (`EXPIRE ... NX`).
+12. **The ledger's foreign key contradicted "append-only".** The first draft used `ON DELETE CASCADE` from accounts to the ledger, like API keys. Deleting an account would have erased its billing history, or, once the trigger existed, failed with a confusing error. *Caught by:* the assistant, while writing the trigger. *Fix:* no cascade.
 
-How the concurrency test was checked: I temporarily swapped the credit debit for a naive "read balance, check in JavaScript, then write" version. The 20-parallel-debits test then failed, with all 20 succeeding (an overspend). The real version passes it. So the test does catch the race it's meant to catch.
+13. **The append-only trigger missed TRUNCATE.** Row triggers don't fire on `TRUNCATE`. *Fix:* a separate statement-level trigger.
+
+14. **A double refund subtracted twice.** The first `refundGeneration` updated the usage row, then inserted the refund row and relied on the unique index to stop a second refund. A second refund subtracted again before the insert could fail. It was only stopped by the `credits_used >= 0` CHECK, with a crash instead of a no-op, and with a larger balance it would have silently gone through. *Caught by:* the "refunds once" test. *Fix:* lock the usage row, check for an existing refund, then update. There's a test with 3 racing refunds.
+
+15. **The first rate-limit design would have made tests flaky.** Calendar-aligned windows reset mid-test at a boundary. *Fix:* each window starts at its first request (`EXPIRE ... NX`).
+
+How the concurrency tests were checked: I temporarily swapped the conditional `UPDATE` for a naive "read usage, check in JavaScript, then write" version. Scenario 5 (5 credits left, 10 parallel requests) then failed, with all 10 succeeding. The real version passes. So the test catches the race it's meant to catch.
 
 ## Known gaps, by design for now
 
@@ -62,7 +74,8 @@ These aren't bugs, but a reviewer should know about them:
 - **`last_used_at` is written on every authenticated request.** That's fine at this scale. At high traffic it should be throttled, for example to once a minute per key.
 - **`request.auth` is typed as always present**, even on routes without `requireAuth`. It's safe today because only protected routes read it.
 - **No limit on keys per account.** Each login creates a new key.
-- **Credits are granted once, at sign-up.** `monthlyCredits` isn't topped up each month yet, and there's no endpoint to change plans. Plans are changed directly in the database.
+- **Not built yet (brief Musts, planned for later parts):** email verification, a minimal dashboard, key rotation (scenario 3), the audit log (a Should), and the parallel-generation limit (part 4, enforced when jobs exist).
+- **Overage is recorded but not invoiced.** `overage_credits` per period is what finance would bill. There's no price per overage credit and no Stripe yet.
 - **Requests with invalid keys aren't rate limited.** The limit is per account, and an invalid key has no account. A flood of bad keys still costs one indexed database lookup each. A per-IP limit on failed auth would close this.
 - **Rate-limit windows can allow a short burst of up to 2x the limit.** That's 60 requests at the end of one window plus 60 at the start of the next. A sliding window or token bucket would smooth this out.
 - **The client IP comes from the connection.** Behind a load balancer, Fastify's `trustProxy` must be enabled, or every user shares one IP for the sign-up/login limit.

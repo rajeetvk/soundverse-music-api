@@ -1,8 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { DB } from '../db/client.js';
-import { accounts, apiKeys } from '../db/schema.js';
-import { PLANS, type PlanId } from '../billing/plans.js';
+import { accounts, apiKeys, plans } from '../db/schema.js';
 import { hashApiKey, type KeyMode } from '../keys/keygen.js';
 import type { Scope } from '../keys/scopes.js';
 import { ApiError } from '../lib/errors.js';
@@ -13,7 +12,7 @@ export interface AuthContext {
   keyId: string;
   mode: KeyMode;
   scopes: Scope[];
-  plan: PlanId;
+  planId: string;
 }
 
 // Lets TypeScript know that request.auth exists after authentication.
@@ -39,11 +38,12 @@ export function requireAuth({ db, limiter }: AuthDeps, scope?: Scope) {
       throw new ApiError(401, 'unauthorized', 'Missing API key. Send "Authorization: Bearer sk_..."');
     }
 
-    // One query gets the key and its account's plan.
+    // One query gets the key and its account's current plan.
     const [row] = await db
-      .select({ key: apiKeys, plan: accounts.plan })
+      .select({ key: apiKeys, plan: plans })
       .from(apiKeys)
       .innerJoin(accounts, eq(accounts.id, apiKeys.accountId))
+      .innerJoin(plans, eq(plans.id, accounts.planId))
       .where(and(eq(apiKeys.keyHash, hashApiKey(key)), isNull(apiKeys.revokedAt)));
     if (!row) {
       throw new ApiError(401, 'unauthorized', 'Invalid or revoked API key');
@@ -51,14 +51,17 @@ export function requireAuth({ db, limiter }: AuthDeps, scope?: Scope) {
 
     // Rate limit per account (not per key), so creating more keys doesn't
     // give more throughput.
-    await enforceRateLimit(limiter, request, reply, `acct:${row.key.accountId}`, PLANS[row.plan].requestsPerMinute);
+    await enforceRateLimit(limiter, request, reply, `acct:${row.key.accountId}`, [
+      { name: 'hour', seconds: 3600, limit: row.plan.requestsPerHour },
+      { name: 'day', seconds: 86_400, limit: row.plan.requestsPerDay },
+    ]);
 
     const scopes = row.key.scopes as Scope[];
     if (scope && !scopes.includes(scope)) {
       throw new ApiError(403, 'forbidden', `This API key is missing the "${scope}" scope`);
     }
 
-    request.auth = { accountId: row.key.accountId, keyId: row.key.id, mode: row.key.mode, scopes, plan: row.plan };
+    request.auth = { accountId: row.key.accountId, keyId: row.key.id, mode: row.key.mode, scopes, planId: row.plan.id };
 
     // Record usage without making the request wait for it.
     db.update(apiKeys)
@@ -72,7 +75,9 @@ export function requireAuth({ db, limiter }: AuthDeps, scope?: Scope) {
 // This is what slows down password guessing.
 export function limitByIp(limiter: RateLimiter, name: string, perMinute: number) {
   return async function (request: FastifyRequest, reply: FastifyReply) {
-    await enforceRateLimit(limiter, request, reply, `ip:${name}:${request.ip}`, perMinute);
+    await enforceRateLimit(limiter, request, reply, `ip:${name}:${request.ip}`, [
+      { name: 'minute', seconds: 60, limit: perMinute },
+    ]);
   };
 }
 

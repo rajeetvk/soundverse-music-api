@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { requireAuth, type AuthDeps } from '../auth/authenticate.js';
 import { ApiError } from '../lib/errors.js';
+import { getAccountPlan } from '../billing/plans.js';
 import { createApiKey, listApiKeys, revokeApiKey } from './service.js';
 import { createdKeySchema, errorSchema, modeSchema, publicKeySchema, scopeSchema } from './schemas.js';
 
@@ -50,6 +51,9 @@ export const keyRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) => {
       // leaked test key must not be able to create a live one.
       if (caller.mode === 'test' && request.body.mode === 'live') {
         throw new ApiError(403, 'forbidden', 'A test key cannot create live keys');
+      }
+      if (request.body.mode === 'live' && !(await getAccountPlan(db, caller.accountId)).liveModeAllowed) {
+        throw new ApiError(403, 'live_mode_not_in_plan', 'Your plan is test keys only. Upgrade to use live keys');
       }
 
       const key = await createApiKey(db, {

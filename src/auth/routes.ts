@@ -8,8 +8,7 @@ import { createApiKey } from '../keys/service.js';
 import { createdKeySchema, errorSchema, modeSchema, scopeSchema } from '../keys/schemas.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { limitByIp, requireAuth, type AuthDeps } from './authenticate.js';
-import { PLANS } from '../billing/plans.js';
-import { grantCredits } from '../billing/credits.js';
+import { getAccountPlan } from '../billing/plans.js';
 
 const credentials = z.object({
   email: z.email().transform((e) => e.toLowerCase()),
@@ -31,7 +30,8 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRouteOptions> = async (app, o
   const { db, limiter } = opts;
   const ipLimit = limitByIp(limiter, 'auth', opts.authRateLimitPerMinute);
 
-  // Sign up. Returns the new account plus a first test key with every scope.
+  // Sign up. New accounts start on the Sandbox plan (test keys only).
+  // Returns the account plus a first test key with every scope.
   app.post(
     '/v1/accounts',
     {
@@ -63,8 +63,6 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRouteOptions> = async (app, o
           mode: 'test',
           scopes: SCOPES,
         });
-        // Starting credits from the plan, recorded in the ledger like any other change.
-        await grantCredits(tx, account.id, PLANS[account.plan].monthlyCredits, 'plan_grant', 'signup');
         return { account, apiKey };
       });
 
@@ -84,7 +82,7 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRouteOptions> = async (app, o
       preHandler: ipLimit,
       schema: {
         body: credentials.extend({ mode: modeSchema.default('test') }),
-        response: { 200: z.object({ apiKey: createdKeySchema }), 401: errorSchema },
+        response: { 200: z.object({ apiKey: createdKeySchema }), 401: errorSchema, 403: errorSchema },
       },
     },
     async (request) => {
@@ -92,6 +90,9 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRouteOptions> = async (app, o
       const [account] = await db.select().from(accounts).where(eq(accounts.email, email));
       const ok = await verifyPassword(password, account?.passwordHash ?? DUMMY_HASH);
       if (!account || !ok) throw new ApiError(401, 'invalid_credentials', 'Email or password is incorrect');
+      if (mode === 'live' && !(await getAccountPlan(db, account.id)).liveModeAllowed) {
+        throw new ApiError(403, 'live_mode_not_in_plan', 'Your plan is test keys only. Upgrade to use live keys');
+      }
 
       const apiKey = await createApiKey(db, {
         accountId: account.id,

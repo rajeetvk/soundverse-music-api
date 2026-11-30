@@ -26,15 +26,15 @@
     {
       "idx": 3,
       "version": "7",
-      "when": 1796023760204,
-      "tag": "0003_plans_and_credit_ledger",
+      "when": 1796024156231,
+      "tag": "0003_plans_usage_and_ledger",
       "breakpoints": true
     },
     {
       "idx": 4,
       "version": "7",
-      "when": 1796023760935,
-      "tag": "0004_credit_ledger_append_only",
+      "when": 1796024156912,
+      "tag": "0004_append_only_ledger",
       "breakpoints": true
     }
   ]

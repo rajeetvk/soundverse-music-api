@@ -10,6 +10,8 @@ const schema = z.object({
 
   DATABASE_URL: z.url(),
   REDIS_URL: z.url(),
+  // Enables the admin plan-change endpoint. Leave unset to disable it.
+  ADMIN_TOKEN: z.string().min(16).optional(),
   AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(10),
 
   S3_ENDPOINT: z.url(),

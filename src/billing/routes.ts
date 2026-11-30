@@ -1,25 +1,27 @@
 import { z } from 'zod';
-import { eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { requireAuth, type AuthDeps } from '../auth/authenticate.js';
-import { accounts } from '../db/schema.js';
-import { listLedger } from './credits.js';
-import { PLANS } from './plans.js';
+import { getUsage, listLedger } from './allowance.js';
 
 const ledgerEntrySchema = z.object({
   id: z.number(),
-  amount: z.number(),
-  reason: z.string(),
-  referenceId: z.string().nullable(),
-  balanceAfter: z.number(),
-  createdAt: z.string(),
+  period: z.string(),
+  type: z.string(),
+  credits: z.number(),
+  overage_credits: z.number(),
+  license: z.string().nullable(),
+  duration_sec: z.number().nullable(),
+  reference_id: z.string().nullable(),
+  api_key_id: z.string().nullable(),
+  used_after: z.number(),
+  created_at: z.string(),
 });
 
 export const billingRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) => {
   const { db } = deps;
   const auth = requireAuth(deps, 'usage:read');
 
-  // Current plan, its limits, and the credit balance.
+  // Usage and remaining allowance for the current period (calendar month, UTC).
   app.get(
     '/v1/usage',
     {
@@ -30,34 +32,52 @@ export const billingRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) 
             plan: z.object({
               id: z.string(),
               name: z.string(),
-              monthlyCredits: z.number(),
-              requestsPerMinute: z.number(),
-              maxConcurrentJobs: z.number(),
+              monthly_credits: z.number(),
+              max_parallel: z.number(),
+              requests_per_hour: z.number(),
+              requests_per_day: z.number(),
+              licenses: z.array(z.string()),
+              overage_allowed: z.boolean(),
+              live_mode_allowed: z.boolean(),
             }),
+            period: z.object({ id: z.string(), start: z.string(), resets_at: z.string() }),
             credits: z.object({
-              balance: z.number(),
-              note: z.string(),
+              allowance: z.number(),
+              used: z.number(),
+              remaining: z.number(),
+              overage: z.number(),
             }),
+            by_day: z.array(z.object({ date: z.string(), credits: z.number() })),
+            by_key: z.array(z.object({ key_id: z.string().nullable(), credits: z.number() })),
+            note: z.string(),
           }),
         },
       },
     },
     async (request) => {
-      const [account] = await db
-        .select({ plan: accounts.plan, balance: accounts.creditBalance })
-        .from(accounts)
-        .where(eq(accounts.id, request.auth.accountId));
+      const u = await getUsage(db, request.auth.accountId);
       return {
-        plan: { id: account!.plan, ...PLANS[account!.plan] },
-        credits: {
-          balance: account!.balance,
-          note: 'Live-mode generations spend credits. Test-mode generations are free.',
+        plan: {
+          id: u.plan.id,
+          name: u.plan.name,
+          monthly_credits: u.plan.monthlyCredits,
+          max_parallel: u.plan.maxParallel,
+          requests_per_hour: u.plan.requestsPerHour,
+          requests_per_day: u.plan.requestsPerDay,
+          licenses: u.plan.licenses,
+          overage_allowed: u.plan.overageAllowed,
+          live_mode_allowed: u.plan.liveModeAllowed,
         },
+        period: { id: u.period.id, start: u.period.start, resets_at: u.period.resetsAt },
+        credits: u.credits,
+        by_day: u.byDay,
+        by_key: u.byKey.map((k) => ({ key_id: k.keyId, credits: k.credits })),
+        note: 'Only live-mode generations use allowance. Test-mode generations are free.',
       };
     },
   );
 
-  // Credit history, newest first. Use ?before=<last id> to page back.
+  // Every charge and refund, newest first. Use ?before=<last id> to page back.
   app.get(
     '/v1/usage/ledger',
     {
@@ -67,9 +87,7 @@ export const billingRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) 
           limit: z.coerce.number().int().min(1).max(100).default(20),
           before: z.coerce.number().int().positive().optional(),
         }),
-        response: {
-          200: z.object({ data: z.array(ledgerEntrySchema), nextBefore: z.number().nullable() }),
-        },
+        response: { 200: z.object({ data: z.array(ledgerEntrySchema), next_before: z.number().nullable() }) },
       },
     },
     async (request) => {
@@ -78,14 +96,18 @@ export const billingRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) 
       return {
         data: rows.map((r) => ({
           id: r.id,
-          amount: r.amount,
-          reason: r.reason,
-          referenceId: r.referenceId,
-          balanceAfter: r.balanceAfter,
-          createdAt: r.createdAt.toISOString(),
+          period: r.period,
+          type: r.entryType,
+          credits: r.credits,
+          overage_credits: r.overageCredits,
+          license: r.license,
+          duration_sec: r.durationSec,
+          reference_id: r.referenceId,
+          api_key_id: r.apiKeyId,
+          used_after: r.usedAfter,
+          created_at: r.createdAt.toISOString(),
         })),
-        // A full page means there may be more; pass this as ?before= to continue.
-        nextBefore: rows.length === limit ? rows[rows.length - 1]!.id : null,
+        next_before: rows.length === limit ? rows[rows.length - 1]!.id : null,
       };
     },
   );
