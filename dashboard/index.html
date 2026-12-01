@@ -27,7 +27,25 @@
         <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
         <button type="submit">Log in</button>
       </form>
-      <p class="muted">No account yet? Sign up with the API: see the quickstart in the README, or <a href="/docs">the API docs</a>.</p>
+      <p class="muted">No account yet? <a href="#" id="show-signup">Create one</a>.</p>
+    </section>
+
+    <section id="signup-view" hidden>
+      <h2>Create an account</h2>
+      <form id="signup-form">
+        <label>Email <input name="email" type="email" autocomplete="username" required></label>
+        <label>Password (at least 8 characters) <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button type="submit">Create account</button>
+      </form>
+      <p class="muted">You start on the free Sandbox plan with a test key. Already have an account? <a href="#" id="show-login">Log in</a>.</p>
+    </section>
+
+    <section id="new-key" class="new-key" hidden>
+      <h2>Your first API key</h2>
+      <p><strong>Copy it now: it is shown only once.</strong> We store only a hash of it, so nobody can show it to you again.</p>
+      <p><code id="new-key-value"></code> <button id="copy-key" type="button">Copy</button></p>
+      <p class="muted">It's a test key: free, and it uses a mock model. Try it with the <a href="/docs">API docs</a> or the quickstart. We also printed a link in the server log to verify your email.</p>
+      <button id="dismiss-key" type="button">I've saved it</button>
     </section>
 
     <div id="app-view" hidden>

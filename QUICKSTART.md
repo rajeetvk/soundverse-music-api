@@ -19,6 +19,8 @@ curl http://localhost:3000/health
 
 ## 2. Sign up and get your test key
 
+(Prefer a browser? Create the account at http://localhost:3000/dashboard instead, copy the key it shows, and set it in your terminal: `KEY=sk_test_...` in bash, or `$key = 'sk_test_...'; $h = @{ Authorization = "Bearer $key" }` in PowerShell. Then continue with step 3.)
+
 The response contains your first API key. It is shown **only once**, so the commands below save it in a variable.
 
 **bash**

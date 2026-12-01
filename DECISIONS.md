@@ -284,7 +284,7 @@ The brief is deliberately incomplete in places. This file has four short section
 - **What it can't do.** It has no `generations:write`, so it can't spend credits. Because a key can't grant scopes it lacks (part 2), it can't create a key that generates either. It can't be rotated into an API key. It's hidden from `GET /v1/keys`, because it isn't a key a developer manages.
 - **Its own rate limit** (600 requests an hour per session) instead of the account's API limit. Browsing your usage page shouldn't make your integration hit `429`.
 - **Storage in the browser.** The token sits in `sessionStorage` (gone when the tab closes). The risk is cross-site scripting, so the page loads only its own script under a strict Content-Security-Policy (no inline or third-party code, no framing). It also writes API data with `textContent`, never as HTML; a test checks the script for HTML-writing calls. An HttpOnly cookie would also hide the token from scripts, but it brings CSRF protection and a second auth path, which is too much for a minimal dashboard.
-- **Creating keys stays in the API.** The dashboard only lists and revokes. Showing a brand-new secret in the browser is one more place for it to leak, and the quickstart already covers key creation.
+- **Sign-up works in the dashboard; other key creation stays in the API.** The sign-up form calls the same `POST /v1/accounts` as the quickstart and shows the first test key once. It's only put on the page, never saved in the browser, and cleared when dismissed. Creating more keys stays in the API: each secret shown in a browser is one more place for it to leak.
 
 ## 30. The OpenAPI spec is generated from the code
 

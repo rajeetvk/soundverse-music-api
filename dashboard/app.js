@@ -31,6 +31,7 @@ async function api(method, path, body) {
 
 function show(view) {
   $('login-view').hidden = view !== 'login';
+  $('signup-view').hidden = view !== 'signup';
   $('app-view').hidden = view !== 'app';
   $('whoami').hidden = view !== 'app';
 }
@@ -152,21 +153,63 @@ async function load() {
   );
 }
 
+async function logIn(email, password) {
+  const session = await api('POST', '/v1/dashboard/sessions', { email, password });
+  sessionStorage.setItem(TOKEN, session.token);
+  show('app');
+  await load();
+}
+
 $('login-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = new FormData(event.target);
   try {
-    const session = await api('POST', '/v1/dashboard/sessions', {
-      email: form.get('email'),
-      password: form.get('password'),
-    });
-    sessionStorage.setItem(TOKEN, session.token);
+    await logIn(form.get('email'), form.get('password'));
     event.target.reset();
-    show('app');
-    await load();
   } catch (err) {
     showError(err);
   }
+});
+
+// Sign up: POST /v1/accounts (the same call as the quickstart), show the
+// first API key once, then log in with the same email and password.
+// The key is only put on the page; it is never saved in the browser.
+$('signup-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  const email = form.get('email');
+  const password = form.get('password');
+  try {
+    const signup = await api('POST', '/v1/accounts', { email, password });
+    event.target.reset();
+    $('new-key-value').textContent = signup.api_key.key;
+    $('new-key').hidden = false;
+    await logIn(email, password);
+  } catch (err) {
+    showError(err);
+  }
+});
+
+$('copy-key').addEventListener('click', async () => {
+  await navigator.clipboard?.writeText($('new-key-value').textContent);
+  $('copy-key').textContent = 'Copied';
+});
+
+// Once dismissed, the key is gone from the page for good.
+$('dismiss-key').addEventListener('click', () => {
+  $('new-key-value').textContent = '';
+  $('new-key').hidden = true;
+});
+
+$('show-signup').addEventListener('click', (event) => {
+  event.preventDefault();
+  showError(null);
+  show('signup');
+});
+$('show-login').addEventListener('click', (event) => {
+  event.preventDefault();
+  showError(null);
+  show('login');
 });
 
 $('logout').addEventListener('click', async () => {
@@ -176,6 +219,8 @@ $('logout').addEventListener('click', async () => {
     // Already expired: nothing to revoke.
   }
   sessionStorage.removeItem(TOKEN);
+  $('new-key-value').textContent = '';
+  $('new-key').hidden = true;
   show('login');
 });
 
