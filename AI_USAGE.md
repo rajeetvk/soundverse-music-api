@@ -171,7 +171,7 @@ How the new tests were checked (by breaking the code on purpose; each one failed
 
 38. **The first dashboard idea reused `POST /v1/auth/login`.** That would have created a new full-power key on every dashboard visit, and browsing would have used up the customer's API rate limit. *Caught by:* reading the login code before wiring the page to it. *Fix:* a separate dashboard session that can't generate, with its own rate limit (DECISIONS #29).
 
-39. **Not run end to end on Windows yet.** The bash quickstart is run by a test. The PowerShell version uses the same requests, and the `-DisableKeepAlive` workaround from part 5, but there's no PowerShell in the sandbox. *To verify:* run QUICKSTART.md's PowerShell blocks once.
+39. **The PowerShell quickstart is checked by hand, not by a test.** There's no PowerShell in the sandbox, so the test runs the bash version. *Verified:* before submission I pasted every PowerShell block on Windows, and `song.wav` downloaded.
 
 How the new tests were checked (by breaking the code on purpose; each one failed the tests named):
 - Putting dashboard requests back on the account's rate limit failed "browsing the dashboard doesn't use the account's API rate limit".
@@ -199,7 +199,7 @@ The dashboard was also driven in a real browser (Playwright):
     - the quickstart's bash commands, run as written, download the song
     - all 188 tests pass from the host against those same containers
 
-    *To verify:* run `docker compose run --rm test` once on a normal machine.
+    *Verified afterwards:* on my Windows machine, `docker compose run --rm test` passed all 188 tests (after the line-ending fix in #44).
 
 43. **A webhook test depended on an empty queue.** "Many senders at once" ran exactly 5 rounds of 12 senders and expected all 6 of its deliveries to be sent. The queue is shared, though. After the sandbox sat idle for an hour, older runs' retries came due and used up those rounds, so the test failed once in the full suite. It passed on its own. *Caught by:* the final full run. *Fix:* keep sending until its deliveries arrive (bounded), then one extra round so a duplicate would still show. Removing `SKIP LOCKED` still makes it fail.
 

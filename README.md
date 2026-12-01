@@ -40,7 +40,7 @@ What works, what's partial and what's missing, measured against the brief. Each 
 | **Must 4:** Limits and metering under concurrency, error body, rate-limit headers, append-only ledger | Works | Scenarios 4, 5, 12, 13 and 14 tested with simultaneous requests. Overage is recorded but not invoiced |
 | **Must 5:** Idempotency-Key on POSTs | Works | Every POST that creates or changes something. Sign-up and login excluded (DECISIONS #25) |
 | **Must 6:** Signed webhooks with retries | Works | At least once, 12 attempts over about 48 h, SSRF-guarded |
-| **Must 7:** OpenAPI spec and quickstart | Works | Spec generated from the code. A test runs the quickstart's bash version. The PowerShell version makes the same requests but hasn't been run end to end yet |
+| **Must 7:** OpenAPI spec and quickstart | Works | Spec generated from the code. A test runs the quickstart's bash version; the PowerShell version was run by hand on Windows |
 | **Must 8:** Tests, including concurrent ones | Works | 188 tests on real Postgres, Redis and S3 |
 | **Should:** Usage view per key and per day | Works | In the dashboard and in `GET /v1/usage` |
 | **Should:** Audit log | Works | `GET /v1/audit_events` and the dashboard. Append-only in the database |
