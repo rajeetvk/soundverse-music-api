@@ -91,6 +91,27 @@ services:
       app:
         condition: service_started # the app runs the migrations on start
 
+  # The test suite, in one command: `docker compose run --rm test`
+  # (only started when asked for, thanks to the profile).
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: test
+    environment:
+      TEST_DATABASE_URL: postgres://soundverse:soundverse@postgres:5432/soundverse_test
+      TEST_REDIS_URL: redis://redis:6379
+      TEST_S3_ENDPOINT: http://rustfs:9000
+    # RustFS has no health check, so wait until it answers at all, then test.
+    command: ["sh", "-c", "for i in $$(seq 1 30); do curl -s -o /dev/null http://rustfs:9000 && break; sleep 1; done; npx vitest run"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+
 volumes:
   pgdata:
   s3data:

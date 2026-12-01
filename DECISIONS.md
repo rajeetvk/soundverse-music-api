@@ -1,6 +1,70 @@
 # Decisions
 
-The brief is deliberately incomplete in places. This file records each call that was made, the options, the trade-off, and what would change it. It grows with each part.
+The brief is deliberately incomplete in places. This file has four short sections first, as the brief asks: the most important decisions, the behaviour chosen for each acceptance scenario, the assumptions made where the brief was unclear, and what was not built. After that comes the full decision log (#1 to #31), in the order the decisions were made. The short sections link into it.
+
+## The 8 most important decisions
+
+| # | Decision | Options considered | Trade-off | What would change it |
+| --- | --- | --- | --- | --- |
+| 1 | **Postgres is the only source of truth for money, limits and jobs** (log #1, #12, #17) | Redis counters; a queue service (pg-boss, BullMQ); Postgres | One hot row per account per month, and polling workers instead of push | One account charging hundreds of times a second, or thousands of jobs a second |
+| 2 | **Charge when the job is created, in the same transaction as the limit checks; refund on failure or cancel** (log #11, #6, #10) | Charge on success; reserve then settle | Credits are "in use" while a job runs | Customers wanting to pay only for successes, at the cost of possible overspend |
+| 3 | **At the parallel limit, reject with 429; don't queue** (log #10) | Queue the extra requests; reject | Clients must retry | Customers needing burst submission. Then queue per account and charge on start |
+| 4 | **Each model declares which licenses its terms allow, and failover never crosses them** (log #27, #28) | Pick the best model and ignore terms; one model only; failover to anything | Fewer models can serve sync and full_ownership | A model with an enterprise license that covers sync and resale |
+| 5 | **Webhooks go through a transactional outbox, at least once, Stripe-style signatures** (log #17, #18, #19) | Send inline; Redis queue | Up to 500 ms later than inline; receivers must dedupe on event id | Very high delivery volume, where a dedicated queue is worth it |
+| 6 | **SSRF is checked at the moment of connecting, not just at registration** (log #20) | Check the URL once; an egress proxy | Code has to own a DNS lookup | Running behind an egress proxy that enforces the same rules |
+| 7 | **Rotation means overlap: the old key keeps working for a grace period** (log #23) | Swap at once; overlap | A leaked key works until the grace ends (unless rotated with 0) | Nothing yet. 0 seconds already covers the leak case |
+| 8 | **One idempotency helper for every POST, stored in the same transaction, secrets redacted** (log #14, #25) | Per-route handling; Redis cache | Only successful responses are replayed | A need to replay errors exactly, as Stripe does |
+
+## Behaviour for each acceptance scenario
+
+| # | Scenario | Behaviour | Test |
+| --- | --- | --- | --- |
+| 1 | Key secret never retrievable again | Only a SHA-256 hash is stored. List, audit and dashboard show the prefix. An idempotent replay returns `"key": null`. A test searches every table and every key-showing response for the secret | `keys.test.ts` "Scenario 1" |
+| 2 | Revoked key fails on its very next request | No caching: every request checks `revoked_at` in the same query that finds the key. A revoked key can't replay an earlier idempotent response either | `keys.test.ts` "Scenario 2" |
+| 3 | Rotate with no failed requests | The new key works at once, and the old one keeps working for 24 h by default (0 to 7 days). Two rotations at once give one new key | `account-polish.test.ts` "scenario 3" |
+| 4 | Starter fires 20 at the same instant | Exactly 3 accepted (202), 17 get `429 parallel_limit_reached`. Nothing charged for the 17 | `generations.test.ts` "Scenario 4" |
+| 5 | 5 credits left, 10 royalty_free at once | Exactly 5 accepted, 5 get `402 allowance_exhausted`. Usage ends at exactly 200 | `billing.test.ts` "Scenario 5" |
+| 6 | Same Idempotency-Key 3 times (2nd during the 1st), then a different body | One job, one charge; the 2nd waits on the 1st and gets the same response. A different body gets `422 idempotency_key_reused` | `generations.test.ts` "Scenario 6" |
+| 7 | Model times out or errors halfway | Retried with backoff (3 attempts). Within an attempt, it fails over to another model whose terms cover the license, if one is configured. Then `failed` with `provider_timeout` or `provider_error`, and the credits are refunded | `generations.test.ts` "Scenario 7", `providers.test.ts` |
+| 8 | Account B asks for account A's job | `404 generation_not_found`, the same as a job that doesn't exist. B can't see it, list it or cancel it, and the job is untouched | `generations.test.ts` "Scenario 8" |
+| 9 | Developer runs the whole quickstart with a test key | The test runs the bash blocks of QUICKSTART.md as written against a real server and downloads the song | `dashboard-and-docs.test.ts` "quickstart" |
+| 10a | Webhook endpoint down 10 minutes | Retried at 30 s, 1 m, 2 m, 5 m, 10 m...; delivered on the attempt after it recovers, same event id | `webhooks.test.ts` "scenario 10a" |
+| 10b | Captured payload re-sent a day later | Its timestamp is a day old, so `verifySignature()` rejects it (5-minute tolerance), and changing the timestamp breaks the HMAC | `webhooks.test.ts` "scenario 10b" |
+| 11 | Webhook URL `http://169.254.169.254/...` | `422 webhook_url_forbidden` at registration, checked again when connecting (DNS rebinding). Encoded and IPv6-wrapped forms too | `webhooks.test.ts` "scenario 11" |
+| 12 | Growth with 1,500 used is downgraded to Starter | Usage is kept, no clawback. Starter's 200 applies at once, so remaining is 0 and live jobs get 402 until next month. Starter's licenses apply at once | `billing.test.ts` "Scenario 12" |
+| 13 | Starter requests full_ownership | `403 license_not_in_plan`, nothing charged, in test mode too | `billing.test.ts`, `generations.test.ts` "Scenario 13" |
+| 14 | Polling every second at the parallel limit | Polling never touches the parallel limit, credits or the job. It counts toward the hourly rate limit, so after about 5 minutes at 1 per second a Starter account gets 429 with `Retry-After` | `generations.test.ts` "Scenario 14" |
+
+## Assumptions where the brief was unclear
+
+- **"Monthly"** means the calendar month in UTC, not the sign-up anniversary (log #2).
+- **Growth overage is uncapped**, and has no price per credit yet. A cap or a price would be contract terms (log #4).
+- **Sandbox can't hold live keys at all** (`live_mode_allowed = false`), since its allowance is 0 (log #4).
+- **Duration:** 1 to 300 seconds per request. Cost is the license price times each started 60 seconds, as the brief says.
+- **Limits apply to the account,** so test-key requests count toward rate limits and parallel jobs. Only credits are live-only (log #7, #10).
+- **The plan's license list applies in test mode too,** so an integration built on test keys behaves the same in live (log #5).
+- **A downgrade never resets or claws back usage;** an upgrade applies at once (log #3).
+- **Rate-limit windows start at the first request,** not at the top of the hour (log #7).
+- **Live keys need a verified email** and a plan that allows live mode. Sign-up and test keys don't (log #22).
+- **Webhook endpoints belong to a mode:** test keys only see test events (log #21).
+- **Idempotency keys last 24 hours,** and only successful responses are saved (log #25).
+- **Sign-up and login don't take an Idempotency-Key.** There's no account to scope them to, and repeating them is harmless (log #25).
+- **Dashboard browsing doesn't count toward the API rate limit** (log #29).
+- **The music model:** fal.ai's Stable Audio 2.5 first, then Eleven Music for royalty_free only. Without `FAL_KEY`, live keys use the mock and the job's `model` field says so (log #27).
+
+## What I chose not to build
+
+- **Team members and roles** (a Should). Each account has one owner. The audit log already records which key or login did what, which is the base roles would build on.
+- **Could-haves:** an SDK, Stripe overage billing, an MCP server. The admin plan change exists as an API endpoint (`PATCH /v1/admin/accounts/{id}/plan`), not a UI.
+- **Real email sending.** The verification link goes to the server log, which the brief allows.
+- **A public deployment** (optional in the brief).
+- **Smaller items, listed in AI_USAGE.md "Known gaps":**
+  - automatic disabling of webhook endpoints that fail for days
+  - webhook secret rotation, and encryption of webhook secrets at rest
+  - a per-IP limit on requests with invalid keys
+  - creating keys from the dashboard
+
+# Decision log
 
 ## 1. Postgres as the source of truth for money and limits
 
@@ -84,7 +148,7 @@ The brief is deliberately incomplete in places. This file records each call that
 
 - A timeout (`PROVIDER_TIMEOUT_MS`, enforced with `AbortSignal.timeout`) or a retryable error puts the job back in the queue with backoff (2 s, 4 s...), up to `MAX_ATTEMPTS` (3). After that the job is `failed` with `provider_timeout` or `provider_error`, and the credits are refunded.
 - A job interrupted by worker crashes more than `MAX_ATTEMPTS` times also fails and is refunded.
-- **No automatic fallback to a different model.** A different model can have different license terms. Every job records the `model` that produced it. Failover is a Should, and would need per-model license mapping first.
+- **No automatic fallback to a different model** in part 4, because a different model can have different license terms. *Superseded in part 7 by #28:* failover now exists, but only to models whose terms cover the job's license.
 
 ## 14. Idempotency (scenario 6)
 
@@ -92,7 +156,7 @@ The brief is deliberately incomplete in places. This file records each call that
 - A retry that arrives while the first request is still in its transaction waits on the key's row, then gets the same response (with `Idempotent-Replayed: true`). It never gets a second job. A later retry gets the same response too. The same key with a different body gets `422 idempotency_key_reused`.
 - Rejected requests (402, 403, 429) roll back, so their key is not stored, and a retry after the cause is fixed works.
 - The replay returns the original `202` body (status `queued`). Clients should then `GET` the job for its current state.
-- **Not done yet:** keys never expire (Stripe uses 24 h), and other POST endpoints don't accept the header yet.
+- *Superseded in part 6 by #25:* keys now expire after 24 hours, and every POST that creates or changes something accepts the header.
 
 ## 15. Audio storage and expiring URLs
 

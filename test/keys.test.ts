@@ -104,7 +104,7 @@ describe('API key management', () => {
     expect(res.json().mode).toBe('live');
   });
 
-  it('revokes a key so it stops working immediately', async () => {
+  it('Scenario 2: revokes a key so it fails on its very next request', async () => {
     const owner = await signUp();
     const extra = (await createKey(owner.key, { name: 'temp' })).json();
 
@@ -113,6 +113,19 @@ describe('API key management', () => {
 
     const me = await app.inject({ method: 'GET', url: '/v1/me', headers: bearer(extra.key) });
     expect(me.statusCode).toBe(401);
+  });
+
+  it('Scenario 2: a revoked key cannot replay an earlier idempotent request either', async () => {
+    const owner = await signUp();
+    const extra = (await createKey(owner.key, { name: 'temp' })).json();
+    const headers = { ...bearer(extra.key), 'idempotency-key': 'replay-after-revoke' };
+    const first = await app.inject({ method: 'POST', url: '/v1/keys', headers, payload: { name: 'child' } });
+    expect(first.statusCode).toBe(201);
+
+    await app.inject({ method: 'DELETE', url: `/v1/keys/${extra.id}`, headers: bearer(owner.key) });
+    // Authentication runs before the idempotency lookup, so no stored response leaks out.
+    const replay = await app.inject({ method: 'POST', url: '/v1/keys', headers, payload: { name: 'child' } });
+    expect(replay.statusCode).toBe(401);
   });
 
   it("cannot revoke another account's key", async () => {
@@ -124,5 +137,61 @@ describe('API key management', () => {
     expect(res.statusCode).toBe(404);
     const bobStillWorks = await app.inject({ method: 'GET', url: '/v1/me', headers: bearer(bob.key) });
     expect(bobStillWorks.statusCode).toBe(200);
+  });
+});
+
+describe('Scenario 1: a key secret is never retrievable after creation', () => {
+  it('not from the API, the dashboard or any table in the database', async () => {
+    const owner = await signUp();
+    // Create a key with an Idempotency-Key (so a stored response exists), use
+    // it, rotate it, and look at it through every route that shows keys.
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/keys',
+      headers: { ...bearer(owner.key), 'idempotency-key': 'scenario-1' },
+      payload: { name: 'secret-hunt' },
+    });
+    const secret = created.json().key as string;
+    expect(secret).toMatch(/^sk_test_/);
+    await app.inject({ method: 'GET', url: '/v1/me', headers: bearer(secret) });
+    const rotated = await app.inject({ method: 'POST', url: `/v1/keys/${created.json().id}/rotate`, headers: bearer(secret) });
+    const newSecret = rotated.json().new_key.key as string;
+
+    // The API: every route that returns keys or key events, and a replay of the creation.
+    const replay = await app.inject({
+      method: 'POST',
+      url: '/v1/keys',
+      headers: { ...bearer(owner.key), 'idempotency-key': 'scenario-1' },
+      payload: { name: 'secret-hunt' },
+    });
+    expect(replay.json().key).toBeNull();
+    const session = await app.inject({
+      method: 'POST',
+      url: '/v1/dashboard/sessions',
+      payload: { email: (await app.inject({ method: 'GET', url: '/v1/me', headers: bearer(owner.key) })).json().account.email, password: 'correct-horse' },
+    });
+    const dashboardToken = session.json().token as string;
+    const responses = [replay.body];
+    for (const url of ['/v1/keys', '/v1/audit_events', '/v1/me', '/v1/usage']) {
+      responses.push((await app.inject({ method: 'GET', url, headers: bearer(owner.key) })).body);
+      responses.push((await app.inject({ method: 'GET', url, headers: bearer(dashboardToken) })).body);
+    }
+    responses.push((await app.inject({ method: 'GET', url: '/dashboard/app.js' })).body);
+    for (const body of responses) {
+      expect(body).not.toContain(secret);
+      expect(body).not.toContain(newSecret);
+    }
+
+    // The database: every row of every table, as text.
+    const tables = await database.pool.query<{ table_name: string }>(
+      "select table_name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
+    );
+    expect(tables.rows.length).toBeGreaterThan(5);
+    for (const { table_name } of tables.rows) {
+      for (const s of [secret, newSecret, dashboardToken]) {
+        const hit = await database.pool.query(`select count(*)::int as n from "${table_name}" t where t::text like $1`, [`%${s}%`]);
+        expect(hit.rows[0].n, `${table_name} contains a secret`).toBe(0);
+      }
+    }
   });
 });
