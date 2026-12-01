@@ -296,5 +296,5 @@ The brief is deliberately incomplete in places. This file has four short section
 ## 31. The quickstart is tested by running it
 
 - Scenario 9 says "a developer runs the whole quickstart with a test key". The test does exactly that: it takes the bash blocks from `QUICKSTART.md`, runs them with `bash` against a real server, and checks that `song.wav` downloads. It changes only the port and the email. If someone edits the quickstart and breaks it, the test fails.
-- The PowerShell version isn't run by the tests (there's no PowerShell in the test environment). It makes the same requests, and it was run by hand on Windows 11 before submission.
+- The PowerShell version isn't run by the tests (there's no PowerShell in the test environment). It makes the same requests, and it was run by hand on Windows before submission.
 
