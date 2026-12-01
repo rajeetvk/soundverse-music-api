@@ -235,7 +235,9 @@ describe('quickstart (scenario 9)', () => {
   // real HTTP server. Only two things change: the address (a random port
   // instead of 3000) and the email (so this test can find its own job).
   it('a developer runs the whole quickstart with a test key and gets a song', async () => {
-    const markdown = await readFile(new URL('../QUICKSTART.md', import.meta.url), 'utf8');
+    // On Windows, git may check files out with CRLF line endings. bash can't
+    // run commands that end in \r, so normalize before extracting the blocks.
+    const markdown = (await readFile(new URL('../QUICKSTART.md', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
     const blocks = [...markdown.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
     expect(blocks.length).toBeGreaterThanOrEqual(4);
 
