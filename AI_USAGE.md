@@ -12,6 +12,34 @@ This project was built with an AI coding assistant (Claude). I set the stack and
 | Debugging | Read my error output and proposed fixes | Ran the fixes on my Windows machine and reported back what happened |
 | Review | Reviewed its own code once a part was done (the section below) | Decided which findings to fix now and which to leave as known gaps |
 
+**Tools:** Claude (Anthropic) as the coding assistant, in a cloud sandbox with a terminal, a real Postgres, Redis and S3, and a headless browser for the dashboard check. Nothing else generated code.
+
+**Delegated to the assistant:**
+- first drafts of every file
+- tests
+- reading library docs and the music providers' terms
+- driving the end-to-end runs in the sandbox
+
+**Kept for me:**
+- scope and the order of the parts
+- every judgment call in DECISIONS.md (I chose between the options it laid out)
+- running each part on my own Windows machine, and merging
+
+**Reviewed line by line,** because a mistake there costs money or leaks data:
+
+| Area | Files |
+| --- | --- |
+| Charging and refunds | `src/billing/allowance.ts` |
+| Limits on job creation | `src/jobs/service.ts` |
+| The worker's claim and fenced writes | `src/jobs/worker.ts` |
+| Authentication | `src/auth/authenticate.ts` |
+| Key creation and rotation | `src/keys/service.ts`, `src/keys/routes.ts` |
+| Idempotency | `src/lib/idempotency.ts` |
+| SSRF guard and webhook signatures | `src/webhooks/url-guard.ts`, `src/webhooks/signature.ts` |
+| The append-only triggers | `drizzle/0004_*.sql`, `drizzle/0008_*.sql` |
+
+For the rest I read the structure and the tests, and relied on the tests failing when the code is broken on purpose. Each part below lists those mutation checks.
+
 ## Where the AI went wrong
 
 ### Part 1: foundation
@@ -159,6 +187,22 @@ The dashboard was also driven in a real browser (Playwright):
 - Logging out cleared the token.
 - `/docs` listed every operation.
 
+### Part 9: final review before submission
+
+40. **DECISIONS.md contradicted itself.** Entry #13 (part 4) still said "no automatic fallback to a different model", and #14 said "idempotency keys never expire". Both were fixed in later parts (#28, #25), but the old text stayed. A grader reading #13 would think failover doesn't exist, or that I didn't know it did. *Caught by:* re-reading the whole file against the code for the status table. *Fix:* both entries now say what superseded them.
+
+41. **Scenario 1 was only tested in pieces.** The pieces were the hash in the database, the list without secrets, the redacted idempotency replay and the dashboard token, each in a different file. No single test proved "never retrievable from the API, the dashboard or the database". *Fix:* one test creates, uses and rotates a key, then searches every key-showing response and **every row of every table** for the secret. Removing the idempotency redaction makes it fail.
+
+42. **The one-command test run wasn't run here as a container.** `docker compose run --rm test` is new in this part. Building its image needs Alpine's package mirror (for bash, curl and jq), which the sandbox's network blocks. What *was* checked with the real `docker compose up --build`:
+    - the app, the worker, Postgres, Redis and RustFS all start
+    - `/health` is ok
+    - the quickstart's bash commands, run as written, download the song
+    - all 188 tests pass from the host against those same containers
+
+    *To verify:* run `docker compose run --rm test` once on a normal machine.
+
+43. **A webhook test depended on an empty queue.** "Many senders at once" ran exactly 5 rounds of 12 senders and expected all 6 of its deliveries to be sent. The queue is shared, though. After the sandbox sat idle for an hour, older runs' retries came due and used up those rounds, so the test failed once in the full suite. It passed on its own. *Caught by:* the final full run. *Fix:* keep sending until its deliveries arrive (bounded), then one extra round so a duplicate would still show. Removing `SKIP LOCKED` still makes it fail.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
@@ -167,6 +211,7 @@ These aren't bugs, but a reviewer should know about them:
 - **`last_used_at` is written on every authenticated request.** That's fine at this scale. At high traffic it should be throttled, for example to once a minute per key.
 - **`request.auth` is typed as always present**, even on routes without `requireAuth`. It's safe today because only protected routes read it.
 - **No limit on keys per account.** Each login creates a new key.
+- **No team members or roles** (a Should in the brief). Each account has one owner.
 - **The dashboard only lists and revokes keys.** Create and rotate them with the API (DECISIONS #29). Its usage numbers are live mode only, because test mode is free.
 - **The dashboard token is readable by scripts on the page** (`sessionStorage`). Cross-site scripting is blocked by the Content-Security-Policy and `textContent`, but an HttpOnly cookie would be stronger.
 - **Real models are off by default.** Live keys use the mock until `LIVE_PROVIDERS` and `FAL_KEY` are set in `.env`. A grader needs their own fal key to see a real model. The `model` field always says which one made the audio.

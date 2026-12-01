@@ -1,28 +1,83 @@
 # Soundverse Music API
 
-Self-serve developer API for AI music generation. Work in progress (parts 1 to 8 of 9 are done).
+A self-serve developer API for AI music generation:
+- accounts and API keys
+- plan limits and metering that hold under concurrency
+- async generation jobs on a real model (fal.ai), with a mock for tests
+- signed webhooks
+- a dashboard, OpenAPI docs and a five-minute quickstart
 
 **New here? Start with the [Quickstart](QUICKSTART.md):** your first song in five minutes, copy-paste, bash or PowerShell.
 
-| What | Where (after `docker compose up`) |
+## The one command
+
+```bash
+docker compose up --build            # API, worker, Postgres, Redis, S3 storage
+docker compose run --rm test         # the whole test suite, in a container, against the same services
+```
+
+The app container applies database migrations on start, and the `worker` container runs generation jobs and sends webhooks. To run more workers, use `docker compose up --scale worker=3`; they share the queue safely.
+
+| What | Where |
 | --- | --- |
+| Health | http://localhost:3000/health |
 | API docs (browsable) | http://localhost:3000/docs |
 | OpenAPI spec | http://localhost:3000/openapi.json, also committed as [docs/openapi.json](docs/openapi.json) |
 | Dashboard (usage, keys, audit log) | http://localhost:3000/dashboard |
+| Storage console (RustFS) | http://localhost:9001 (rustfsadmin / rustfsadmin) |
 
-## Stack
+Real music is off until you add a fal.ai key to `.env` (see [Music models](#music-models)). Until then, live keys use the mock model, and the job's `model` field says so.
 
-TypeScript, Fastify, Postgres (Drizzle ORM), Redis, RustFS (S3-compatible storage, drop-in for MinIO), Vitest, Docker Compose.
+## Status
 
-## Run everything with Docker
+What works, what's partial and what's missing, measured against the brief. Each "Works" line has tests. Run them with the command above.
 
-```bash
-docker compose up --build
-curl http://localhost:3000/health
-# {"status":"ok","db":"ok"}
+| Brief item | Status | Notes |
+| --- | --- | --- |
+| **Must 1:** Accounts (sign up, verify email, log in, dashboard) | Works | The verification link goes to the server log, which the brief allows. The dashboard is minimal: usage, keys (list, revoke), audit log |
+| **Must 2:** API keys (create once, list, revoke, rotate, test/live, scopes) | Works | Five scopes. Rotation keeps the old key working for a grace period. Keys are created and rotated with the API, not the dashboard |
+| **Must 3:** Async generations on a real model, expiring URLs | Works, **partial for the real model** | The fal.ai adapter (Stable Audio 2.5, Eleven Music) is tested against a fake fal server built from fal's docs, but has **not yet run against the real fal API** (no paid key during the build). Live keys use the mock until `FAL_KEY` is set |
+| **Must 4:** Limits and metering under concurrency, error body, rate-limit headers, append-only ledger | Works | Scenarios 4, 5, 12, 13 and 14 tested with simultaneous requests. Overage is recorded but not invoiced |
+| **Must 5:** Idempotency-Key on POSTs | Works | Every POST that creates or changes something. Sign-up and login excluded (DECISIONS #25) |
+| **Must 6:** Signed webhooks with retries | Works | At least once, 12 attempts over about 48 h, SSRF-guarded |
+| **Must 7:** OpenAPI spec and quickstart | Works | Spec generated from the code. A test runs the quickstart's bash version. The PowerShell version makes the same requests but hasn't been run end to end yet |
+| **Must 8:** Tests, including concurrent ones | Works | 188 tests on real Postgres, Redis and S3 |
+| **Should:** Usage view per key and per day | Works | In the dashboard and in `GET /v1/usage` |
+| **Should:** Audit log | Works | `GET /v1/audit_events` and the dashboard. Append-only in the database |
+| **Should:** Provider failover | Works | Only to models whose license terms cover the job, plus a circuit breaker. Tested with fakes |
+| **Should:** Team members with roles | **Missing** | Not built. One owner per account (DECISIONS, "What I chose not to build") |
+| **Could:** SDK, Stripe overage, admin view, MCP server | **Missing**, except admin | Plan changes exist as an admin API endpoint, not a UI |
+| Deployment | **Missing** | Optional in the brief. Runs locally with Docker |
+
+**The top three problems I know about:**
+1. **The real model has never been called.** The fal adapter follows fal's documented queue API and is tested against a fake. Until one paid run, its first real request is the riskiest line in the system.
+2. **Rate limiting fails open, and invalid keys aren't rate limited.** If Redis is down there are no request limits. Credits still hold, because they're in Postgres. A flood of bad keys costs one database lookup each.
+3. **Webhook delivery can be slowed by slow receivers, and webhook secrets are stored unencrypted.** A few endpoints that hang for 10 seconds each can delay everyone's deliveries, and a database leak would expose the secrets.
+
+More: [SECURITY.md](SECURITY.md) (threat model), [DECISIONS.md](DECISIONS.md) (decisions, assumptions, the behaviour for each scenario), [AI_USAGE.md](AI_USAGE.md) (how AI was used and where it went wrong, plus known gaps).
+
+## Architecture
+
+```
+            HTTPS (Bearer key)                          Postgres: the source of truth
+client ───────────────────────► API (Fastify)  ──────►  accounts, api_keys, plans
+  ▲                              │  auth + scopes       usage_periods + credit_ledger (append-only)
+  │                              │  rate limit ──► Redis generations (= the job queue)
+  │                              │  limits + charge     webhook_events / deliveries (outbox)
+  │                              │  (one transaction)   idempotency_keys, audit_events (append-only)
+  │                              ▼
+  │                         Worker (same image)  ◄── claims jobs and deliveries: FOR UPDATE SKIP LOCKED + lease
+  │                              │
+  │                              ├──► music provider: fal.ai (Stable Audio 2.5 → Eleven Music) or mock
+  │                              ├──► S3 storage (RustFS / MinIO): audio, presigned URLs that expire
+  └────── signed webhook ◄───────┘    (SSRF guard on every connection)
 ```
 
-The app container applies database migrations on start, and the `worker` container runs generation jobs. The storage console (RustFS) is at http://localhost:9001 (rustfsadmin / rustfsadmin).
+- **Auth** (`src/auth`, `src/keys`): hashed API keys with scopes and test/live modes. Every route declares the scope it needs.
+- **Metering** (`src/billing`): plans live in the database. A charge is one conditional update on the account's monthly row plus a ledger row, in the same transaction that creates the job, with the account row locked.
+- **Jobs** (`src/jobs`): the `generations` table is the queue. Workers lease jobs, and fenced writes stop a late worker from overwriting a canceled or re-leased job.
+- **Providers** (`src/providers`): one interface, `generate()`. Each model declares its licenses, max duration and vocals. A new model is one file plus a line in `services.ts`.
+- **Webhooks** (`src/webhooks`): an outbox written in the job's final transaction, sent by the worker with retries and signatures.
 
 ## Run the API on your machine (faster for development)
 
@@ -203,9 +258,14 @@ Logging in gives the page a short-lived session token (8 hours). It can read and
 Tests run against real Postgres (in a separate `soundverse_test` database that is created automatically), Redis and S3 storage (RustFS, bucket `audio-test`):
 
 ```bash
+docker compose run --rm test                  # everything in containers, nothing to install
+
+# or, on your machine (faster while developing):
 docker compose up -d postgres redis rustfs
 npm test
 ```
+
+Where to find each acceptance scenario's test: [DECISIONS.md, "Behaviour for each acceptance scenario"](DECISIONS.md#behaviour-for-each-acceptance-scenario).
 
 ## Scripts
 
