@@ -133,6 +133,32 @@ How the new tests were checked (by breaking the code on purpose; each one failed
 - Following a result URL to any host failed 1 test.
 - Failing over after a storage error failed 1 test.
 
+### Part 8: dashboard, OpenAPI spec, quickstart
+
+35. **The four generation endpoints had no response schemas, from part 4 until now.** Earlier parts said "every response goes through a schema", but the routes at the heart of the API didn't have one. Nothing leaked, because `toPublicGeneration()` builds each field by hand. But the spec would have documented `POST /v1/generations` with no job shape at all. *Caught by:* listing every operation's documented responses after the first spec export. *Fix:* one `generationSchema` used by all four routes, plus a test that the spec documents the job's fields.
+
+36. **31 MB of Python install files were committed in part 4.** To start the fake S3 server, the assistant downloaded moto's `.whl` files into the repository folder, and they went into the part 4 commit. Afterwards `git status` was clean, so nothing looked wrong. *Caught by:* listing the folder at the start of this part. *Fix:* deleted, and `*.whl` added to `.gitignore`. They're still in the git history (removing them means rewriting `main`, which is your call, not mine).
+
+37. **The quickstart's wait loop spun for two minutes on any error.** It only stopped on `succeeded` or `failed`, so a wrong key printed `Status: null` sixty times. *Caught by:* a mutation check: breaking the quickstart on purpose made the test hang for 60 seconds instead of failing at once. *Fix:* stop on anything that isn't `queued` or `running`, then print the response (which shows the error).
+
+38. **The first dashboard idea reused `POST /v1/auth/login`.** That would have created a new full-power key on every dashboard visit, and browsing would have used up the customer's API rate limit. *Caught by:* reading the login code before wiring the page to it. *Fix:* a separate dashboard session that can't generate, with its own rate limit (DECISIONS #29).
+
+39. **Not run end to end on Windows yet.** The bash quickstart is run by a test. The PowerShell version uses the same requests, and the `-DisableKeepAlive` workaround from part 5, but there's no PowerShell in the sandbox. *To verify:* run QUICKSTART.md's PowerShell blocks once.
+
+How the new tests were checked (by breaking the code on purpose; each one failed the tests named):
+- Putting dashboard requests back on the account's rate limit failed "browsing the dashboard doesn't use the account's API rate limit".
+- Removing the `kind` filters failed "hidden from the key list" and "can revoke an API key".
+- Letting "log out" revoke any key failed "log out with a real API key is refused".
+- Breaking one command in QUICKSTART.md failed the quickstart test in under a second (after the fix in #37).
+
+The dashboard was also driven in a real browser (Playwright):
+- A wrong password showed the error.
+- Usage, per-key credits, the ledger, keys and the audit log all showed up.
+- A key named `<b>CI key</b>` appeared as plain text.
+- Revoke needed two clicks.
+- Logging out cleared the token.
+- `/docs` listed every operation.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
@@ -141,7 +167,8 @@ These aren't bugs, but a reviewer should know about them:
 - **`last_used_at` is written on every authenticated request.** That's fine at this scale. At high traffic it should be throttled, for example to once a minute per key.
 - **`request.auth` is typed as always present**, even on routes without `requireAuth`. It's safe today because only protected routes read it.
 - **No limit on keys per account.** Each login creates a new key.
-- **Not built yet (brief Musts, planned for later parts):** a minimal dashboard.
+- **The dashboard only lists and revokes keys.** Create and rotate them with the API (DECISIONS #29). Its usage numbers are live mode only, because test mode is free.
+- **The dashboard token is readable by scripts on the page** (`sessionStorage`). Cross-site scripting is blocked by the Content-Security-Policy and `textContent`, but an HttpOnly cookie would be stronger.
 - **Real models are off by default.** Live keys use the mock until `LIVE_PROVIDERS` and `FAL_KEY` are set in `.env`. A grader needs their own fal key to see a real model. The `model` field always says which one made the audio.
 - **Overage is recorded but not invoiced.** `overage_credits` per period is what finance would bill. There's no price per overage credit and no Stripe yet.
 - **Requests with invalid keys aren't rate limited.** The limit is per account, and an invalid key has no account. A flood of bad keys still costs one indexed database lookup each. A per-IP limit on failed auth would close this.

@@ -3,7 +3,7 @@ import { SCOPES } from './scopes.js';
 
 // Zod schemas describe request and response shapes. Fastify uses them to
 // reject bad input with a 400, and to strip anything not listed from responses
-// (so a key's hash can never leak by accident). Part 6 turns them into OpenAPI docs.
+// (so a key's hash can never leak by accident). They also generate the OpenAPI spec.
 
 export const scopeSchema = z.enum(SCOPES);
 export const modeSchema = z.enum(['test', 'live']);

@@ -17,6 +17,8 @@ import { webhookRoutes } from './webhooks/routes.js';
 import { auditRoutes } from './audit/routes.js';
 import { logMailer, type Mailer } from './auth/mailer.js';
 import { createUrlGuard, type UrlGuard } from './webhooks/url-guard.js';
+import { dashboardRoutes } from './dashboard/routes.js';
+import { registerOpenApi } from './docs/openapi.js';
 
 export interface AppOptions {
   database: Database;
@@ -80,6 +82,7 @@ export function buildApp(opts: AppOptions) {
 
   const deps = { db: database.db, limiter: createRateLimiter(redis, opts.rateLimitPrefix) };
 
+  registerOpenApi(app);
   app.register(healthRoutes, { pingDb: database.ping, pingRedis: () => redis.ping() });
   app.register(authRoutes, {
     ...deps,
@@ -88,6 +91,7 @@ export function buildApp(opts: AppOptions) {
     publicBaseUrl: opts.publicBaseUrl ?? 'http://localhost:3000',
   });
   app.register(auditRoutes, deps);
+  app.register(dashboardRoutes, { ...deps, authRateLimitPerMinute: opts.authRateLimitPerMinute ?? 10 });
   app.register(keyRoutes, deps);
   app.register(billingRoutes, deps);
   app.register(generationRoutes, {

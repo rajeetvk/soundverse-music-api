@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Soundverse dashboard</title>
+  <link rel="stylesheet" href="/dashboard/style.css">
+  <script src="/dashboard/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Soundverse</h1>
+    <div id="whoami" hidden>
+      <span id="email"></span>
+      <span id="verified" class="badge"></span>
+      <button id="logout" type="button">Log out</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="login-view" hidden>
+      <h2>Log in</h2>
+      <form id="login-form">
+        <label>Email <input name="email" type="email" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+        <button type="submit">Log in</button>
+      </form>
+      <p class="muted">No account yet? Sign up with the API: see the quickstart in the README, or <a href="/docs">the API docs</a>.</p>
+    </section>
+
+    <div id="app-view" hidden>
+      <section>
+        <h2>Usage this month</h2>
+        <p id="plan" class="muted"></p>
+        <div class="meter"><div id="meter-fill"></div></div>
+        <p id="credits"></p>
+        <p class="muted">Only live-mode generations use credits. Test keys are free.</p>
+        <div class="grid">
+          <div>
+            <h3>By day</h3>
+            <table id="by-day"><thead><tr><th>Day (UTC)</th><th>Credits</th></tr></thead><tbody></tbody></table>
+          </div>
+          <div>
+            <h3>By key</h3>
+            <table id="by-key"><thead><tr><th>Key</th><th>Credits</th></tr></thead><tbody></tbody></table>
+          </div>
+        </div>
+        <h3>Ledger (latest 20 entries)</h3>
+        <table id="ledger"><thead><tr><th>Time</th><th>Type</th><th>Credits</th><th>License</th><th>Job</th><th>Used after</th></tr></thead><tbody></tbody></table>
+      </section>
+
+      <section>
+        <h2>API keys</h2>
+        <p class="muted">A key's full secret is shown only once, when it's created. Create keys with the API (POST /v1/keys).</p>
+        <table id="keys"><thead><tr><th>Name</th><th>Prefix</th><th>Mode</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>
+      </section>
+
+      <section>
+        <h2>Audit log (latest 20)</h2>
+        <table id="audit"><thead><tr><th>Time</th><th>Action</th><th>By</th><th>Target</th></tr></thead><tbody></tbody></table>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

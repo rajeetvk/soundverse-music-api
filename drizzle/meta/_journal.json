@@ -64,6 +64,13 @@
       "when": 1796030074679,
       "tag": "0008_audit_append_only",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796102008205,
+      "tag": "0009_dashboard_sessions",
+      "breakpoints": true
     }
   ]
 }

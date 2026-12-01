@@ -11,7 +11,14 @@ type KeyRow = typeof apiKeys.$inferSelect;
 // full key exists outside the developer's hands.
 export async function createApiKey(
   db: DB | Tx,
-  input: { accountId: string; name: string; mode: KeyMode; scopes: readonly Scope[] },
+  input: {
+    accountId: string;
+    name: string;
+    mode: KeyMode;
+    scopes: readonly Scope[];
+    kind?: 'api' | 'dashboard';
+    expiresAt?: Date;
+  },
 ) {
   const { key, prefix, hash } = generateApiKey(input.mode);
   const [row] = await db
@@ -23,6 +30,8 @@ export async function createApiKey(
       prefix,
       keyHash: hash,
       scopes: [...input.scopes],
+      kind: input.kind ?? 'api',
+      expiresAt: input.expiresAt,
     })
     .returning();
   return { ...toPublicKey(row!), key: key as string | null };
@@ -40,7 +49,8 @@ export async function listApiKeys(db: DB, accountId: string) {
   const rows = await db
     .select()
     .from(apiKeys)
-    .where(eq(apiKeys.accountId, accountId))
+    // Dashboard sessions are not API keys a developer manages.
+    .where(and(eq(apiKeys.accountId, accountId), eq(apiKeys.kind, 'api')))
     .orderBy(desc(apiKeys.createdAt));
   return rows.map(toPublicKey);
 }
@@ -51,7 +61,14 @@ export async function lockActiveKey(tx: Tx, accountId: string, keyId: string): P
   const [row] = await tx
     .select()
     .from(apiKeys)
-    .where(and(eq(apiKeys.id, keyId), eq(apiKeys.accountId, accountId), isNull(apiKeys.revokedAt)))
+    .where(
+      and(
+        eq(apiKeys.id, keyId),
+        eq(apiKeys.accountId, accountId),
+        eq(apiKeys.kind, 'api'), // a dashboard session can't be rotated into an API key
+        isNull(apiKeys.revokedAt),
+      ),
+    )
     .for('update');
   if (!row || (row.expiresAt && row.expiresAt <= new Date())) {
     throw new ApiError(404, 'not_found', 'API key not found');

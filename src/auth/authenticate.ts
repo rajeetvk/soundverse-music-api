@@ -13,6 +13,7 @@ export interface AuthContext {
   mode: KeyMode;
   scopes: Scope[];
   planId: string;
+  kind: 'api' | 'dashboard';
 }
 
 // Lets TypeScript know that request.auth exists after authentication.
@@ -21,6 +22,8 @@ declare module 'fastify' {
     auth: AuthContext;
   }
 }
+
+export const DASHBOARD_REQUESTS_PER_HOUR = 600;
 
 export interface AuthDeps {
   db: DB;
@@ -56,19 +59,28 @@ export function requireAuth({ db, limiter }: AuthDeps, scope?: Scope) {
       throw new ApiError(401, 'unauthorized', 'Invalid, revoked or expired API key');
     }
 
-    // Rate limit per account (not per key), so creating more keys doesn't
-    // give more throughput.
-    await enforceRateLimit(limiter, request, reply, `acct:${row.key.accountId}`, [
-      { name: 'hour', seconds: 3600, limit: row.plan.requestsPerHour },
-      { name: 'day', seconds: 86_400, limit: row.plan.requestsPerDay },
-    ]);
+    if (row.key.kind === 'dashboard') {
+      // Browsing the dashboard shouldn't use up the plan's API requests, so a
+      // dashboard session has its own fixed limit. It can't start
+      // generations (no generations:write scope), so it can't spend credits.
+      await enforceRateLimit(limiter, request, reply, `dash:${row.key.id}`, [
+        { name: 'hour', seconds: 3600, limit: DASHBOARD_REQUESTS_PER_HOUR },
+      ]);
+    } else {
+      // Rate limit per account (not per key), so creating more keys doesn't
+      // give more throughput.
+      await enforceRateLimit(limiter, request, reply, `acct:${row.key.accountId}`, [
+        { name: 'hour', seconds: 3600, limit: row.plan.requestsPerHour },
+        { name: 'day', seconds: 86_400, limit: row.plan.requestsPerDay },
+      ]);
+    }
 
     const scopes = row.key.scopes as Scope[];
     if (scope && !scopes.includes(scope)) {
       throw new ApiError(403, 'forbidden', `This API key is missing the "${scope}" scope`);
     }
 
-    request.auth = { accountId: row.key.accountId, keyId: row.key.id, mode: row.key.mode, scopes, planId: row.plan.id };
+    request.auth = { accountId: row.key.accountId, keyId: row.key.id, mode: row.key.mode, scopes, planId: row.plan.id, kind: row.key.kind };
 
     // Record usage without making the request wait for it.
     db.update(apiKeys)

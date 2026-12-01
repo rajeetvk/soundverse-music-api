@@ -6,19 +6,15 @@ import { ApiError } from '../lib/errors.js';
 import { SCOPES } from '../keys/scopes.js';
 import { createApiKey } from '../keys/service.js';
 import { createdKeySchema, errorSchema, modeSchema, scopeSchema } from '../keys/schemas.js';
-import { hashPassword, verifyPassword } from './password.js';
+import { hashPassword } from './password.js';
+import { checkCredentials, credentials } from './credentials.js';
 import { limitByIp, requireAuth, type AuthDeps } from './authenticate.js';
 import { assertLiveModeAllowed } from '../billing/plans.js';
 import { recordAudit, requestActor } from '../audit/log.js';
 import type { Mailer } from './mailer.js';
 import { consumeVerificationToken, createVerificationToken } from './verification.js';
 
-const credentials = z.object({
-  email: z.email().transform((e) => e.toLowerCase()),
-  password: z.string().min(8).max(200),
-});
-
-const accountSchema = z.object({
+export const accountSchema = z.object({
   id: z.uuid(),
   object: z.literal('account'),
   email: z.string(),
@@ -27,7 +23,7 @@ const accountSchema = z.object({
   created_at: z.string(),
 });
 
-function toPublicAccount(a: typeof accounts.$inferSelect) {
+export function toPublicAccount(a: typeof accounts.$inferSelect) {
   return {
     id: a.id,
     object: 'account' as const,
@@ -37,10 +33,6 @@ function toPublicAccount(a: typeof accounts.$inferSelect) {
     created_at: a.createdAt.toISOString(),
   };
 }
-
-// Used when the email doesn't exist, so a failed login takes the same time
-// either way and doesn't reveal which emails have accounts.
-const DUMMY_HASH = await hashPassword('not-a-real-password');
 
 export interface AuthRouteOptions extends AuthDeps {
   // Max sign-up/login attempts per IP per minute.
@@ -121,9 +113,7 @@ export const authRoutes: FastifyPluginAsyncZod<AuthRouteOptions> = async (app, o
     },
     async (request) => {
       const { email, password, mode } = request.body;
-      const [account] = await db.select().from(accounts).where(eq(accounts.email, email));
-      const ok = await verifyPassword(password, account?.passwordHash ?? DUMMY_HASH);
-      if (!account || !ok) throw new ApiError(401, 'invalid_credentials', 'Email or password is incorrect');
+      const account = await checkCredentials(db, email, password);
       if (mode === 'live') await assertLiveModeAllowed(db, account.id);
 
       const apiKey = await db.transaction(async (tx) => {

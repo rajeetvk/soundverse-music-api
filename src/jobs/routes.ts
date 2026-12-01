@@ -3,7 +3,8 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { requireAuth, type AuthDeps } from '../auth/authenticate.js';
 import { LICENSES } from '../billing/pricing.js';
 import { cancelGeneration, createGeneration, getOwnGeneration, listGenerations, type JobDeps } from './service.js';
-import { toPublicGeneration } from './view.js';
+import { generationSchema, toPublicGeneration } from './view.js';
+import { errorSchema } from '../keys/schemas.js';
 import { idempotencyHeader, sendOutcome, withIdempotency } from '../lib/idempotency.js';
 
 const STATUSES = ['queued', 'running', 'succeeded', 'failed', 'canceled'] as const;
@@ -28,7 +29,21 @@ export const generationRoutes: FastifyPluginAsyncZod<AuthDeps & JobDeps> = async
   // Start a generation. Returns 202 at once: the job runs in the background.
   app.post(
     '/v1/generations',
-    { preHandler: canWrite, schema: { headers: idempotencyHeader, body: createBody } },
+    {
+      preHandler: canWrite,
+      schema: {
+        headers: idempotencyHeader,
+        body: createBody,
+        response: {
+          202: generationSchema,
+          402: errorSchema.describe('Out of credits (and the plan has no overage)'),
+          403: errorSchema.describe('Key lacks the scope, or the plan does not allow this license'),
+          409: errorSchema.describe('Idempotency-Key reused with a different body, or the first request is still running'),
+          422: errorSchema.describe('No model can serve this request (e.g. too long, or vocals for this license)'),
+          429: errorSchema.describe('Rate limit or parallel-jobs limit reached. See Retry-After'),
+        },
+      },
+    },
     async (request, reply) => {
       const outcome = await withIdempotency(db, request, (tx) => createGeneration(deps, tx, request.auth, request.body));
       reply.header('location', `/v1/generations/${(outcome.body as { id: string }).id}`);
@@ -38,7 +53,10 @@ export const generationRoutes: FastifyPluginAsyncZod<AuthDeps & JobDeps> = async
 
   app.get(
     '/v1/generations/:id',
-    { preHandler: canRead, schema: { params: z.object({ id: z.string() }) } },
+    {
+      preHandler: canRead,
+      schema: { params: z.object({ id: z.string() }), response: { 200: generationSchema, 404: errorSchema } },
+    },
     async (request) => {
       const job = await getOwnGeneration(db, request.auth.accountId, request.params.id);
       return toPublicGeneration(job, storage, urlTtlSeconds);
@@ -56,6 +74,7 @@ export const generationRoutes: FastifyPluginAsyncZod<AuthDeps & JobDeps> = async
           limit: z.coerce.number().int().min(1).max(100).default(20),
           cursor: z.coerce.number().int().positive().optional(),
         }),
+        response: { 200: z.object({ data: z.array(generationSchema), next_cursor: z.number().nullable() }) },
       },
     },
     async (request) => {
@@ -69,7 +88,18 @@ export const generationRoutes: FastifyPluginAsyncZod<AuthDeps & JobDeps> = async
 
   app.post(
     '/v1/generations/:id/cancel',
-    { preHandler: canWrite, schema: { headers: idempotencyHeader, params: z.object({ id: z.string() }) } },
+    {
+      preHandler: canWrite,
+      schema: {
+        headers: idempotencyHeader,
+        params: z.object({ id: z.string() }),
+        response: {
+          200: generationSchema,
+          404: errorSchema,
+          409: errorSchema.describe('The job already finished, so it cannot be canceled'),
+        },
+      },
+    },
     async (request, reply) => {
       const outcome = await withIdempotency(db, request, async (tx) => {
         const job = await cancelGeneration(tx, request.auth.accountId, request.params.id);

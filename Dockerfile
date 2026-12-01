@@ -15,6 +15,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY drizzle ./drizzle
+COPY dashboard ./dashboard
 EXPOSE 3000
 # Apply pending migrations, then start the API
 CMD ["sh", "-c", "node dist/db/migrate.js && node dist/server.js"]
