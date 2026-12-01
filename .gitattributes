@@ -1,0 +1,6 @@
+# Keep text files with LF line endings on every machine, including Windows
+# checkouts with core.autocrlf=true. Shell commands (QUICKSTART.md, the test
+# container's scripts) break if lines end in CRLF.
+* text=auto eol=lf
+*.png binary
+*.wav binary
