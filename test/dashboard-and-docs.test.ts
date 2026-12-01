@@ -161,6 +161,10 @@ describe('dashboard page', () => {
 
     const js = await app.inject({ method: 'GET', url: '/dashboard/app.js' });
     expect(js.headers['content-type']).toContain('javascript');
+    // Sign-up is on the page too, and the key it shows is never saved in the browser.
+    expect(res.body).toContain('id="signup-form"');
+    expect(js.body).toContain("api('POST', '/v1/accounts'");
+    expect(js.body).not.toMatch(/(sessionStorage|localStorage)\.setItem\([^)]*api_key/);
   });
 
   it('never writes API data as HTML (so a key named "<script>" stays text)', async () => {

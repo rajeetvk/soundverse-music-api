@@ -29,3 +29,5 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 #meter-fill.over { background: #d0442f; }
 code { font-size: 12px; }
 @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+.new-key { border-color: #3a6df0; background: #f3f6ff; }
+.new-key code { font-size: 14px; background: #fff; padding: 4px 8px; border: 1px solid #c9d4f5; border-radius: 4px; word-break: break-all; }

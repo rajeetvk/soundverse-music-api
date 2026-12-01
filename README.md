@@ -245,7 +245,7 @@ Types: `invalid_request_error` (400/404/409), `authentication_error` (401), `bil
 
 ### Dashboard
 
-Open http://localhost:3000/dashboard and log in with your email and password. It shows:
+Open http://localhost:3000/dashboard. You can **create an account there** (it shows your first test key once, then logs you in), or log in with an existing email and password. It shows:
 
 - **Usage this month:** credits used and remaining, per day and per API key, and the latest ledger entries. It reads the same append-only ledger as `GET /v1/usage`.
 - **API keys:** name, prefix, mode, scopes, created, last used and status. You can revoke a key (two clicks). The full secret is never shown: it only exists in the response that created the key.
