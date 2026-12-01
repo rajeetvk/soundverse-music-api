@@ -101,7 +101,7 @@ The brief is deliberately incomplete in places. This file records each call that
 
 ## 16. Test keys never call a paid model
 
-- Test keys always use the mock provider, whatever `LIVE_PROVIDER` says, and are never charged. The mock has configurable latency and failure rate, fails "halfway" (after half the latency), and returns a real WAV file.
+- Test keys always use the mock provider, whatever `LIVE_PROVIDERS` says, and are never charged. The mock has configurable latency and failure rate, fails "halfway" (after half the latency), and returns a real WAV file.
 
 ## 17. Webhooks: an outbox in Postgres, sent by the worker
 
@@ -177,3 +177,38 @@ The brief is deliberately incomplete in places. This file records each call that
 ## 26. One naming style for the whole API
 
 - Parts 2 and 3 returned keys and accounts in camelCase (`apiKey`, `createdAt`), while generations, usage and webhooks used snake_case. Everything is now snake_case, with an `object` field, before the OpenAPI spec freezes it. That's a breaking change for anyone who used part 2's responses, which is acceptable before a first release.
+
+## 27. Real models: fal.ai, with each model's license terms deciding what we sell on it
+
+- **Options:**
+  - ElevenLabs direct
+  - MiniMax via fal
+  - Google Lyria
+  - Stable Audio via fal
+  - several of these through one gateway
+- **Choice:** fal.ai as the gateway, with Stable Audio 2.5 first and Eleven Music as the failover.
+- **Why fal:** one key reaches several models, so failover needs no second vendor. The queue API is asynchronous like ours, so a long generation doesn't hold a connection open. Its API terms explicitly allow building a product on top for your own end users, as long as you don't expose fal's API to them directly. We don't.
+- **Why Stable Audio first:**
+  - It's a flat $0.20 per song (about 50 songs for the USD 10 budget).
+  - It's made for instrumental production music.
+  - Stability's Community License says the customer owns what they generate and doesn't restrict where it's used. That's the only one of the candidates whose terms can back all three of our licenses, including `sync` and `full_ownership`.
+- **Why Eleven Music is limited to `royalty_free`:**
+  - Its terms exclude film, TV and radio on every plan below Enterprise, so it can't back `sync`.
+  - They don't transfer ownership, so it can't back `full_ownership`.
+  - It's still worth having: it can sing, and it's a different model, so its outages don't coincide with Stable Audio's.
+- **MiniMax Music** needs lyrics or a reference song, which doesn't fit an instrumental-by-default API.
+- **Assumptions to flag, which a real launch would need legal review on:**
+  - Stability's Community License covers organisations under USD 1M revenue; above that, Stability requires an Enterprise license.
+  - ElevenLabs' terms treat offering its models to third parties as "resale", which needs their written authorisation. Generating output inside our own product is allowed, but whether a pass-through generation API counts is a judgement call I'd confirm with them before selling Eleven Music output to customers.
+  - The adapter has been tested only against a fake fal server, because I had no API key while building it. See the status table.
+- **Would change my mind:** an Enterprise agreement with ElevenLabs (it would then back every license), or a model with better quality per dollar under clean terms.
+
+## 28. Failover that never changes what the customer bought
+
+- **The risk the brief names:** a silent fallback to a different model can change the rights a customer thinks they bought.
+- **Rule:** every model declares which licenses its terms allow, its longest duration and whether it can sing. Only models that can legally make *this* job are candidates. A `sync` job will never be made by Eleven Music, even if Stable Audio is down. It retries Stable Audio with backoff instead, then fails and is refunded.
+- **Not silent:** the job records the model expected at creation. On success the worker overwrites it with the model that actually made the audio, so `GET /v1/generations/{id}` and the webhook both show it.
+- **What counts as "down":** timeouts, connection errors, 429 and 5xx. Those move on to the next model within the same attempt. A refused request (401 bad key, 422 bad input) doesn't fail over: another model would refuse it too, or our setup is broken. The job fails at once and is refunded.
+- **Circuit breaker:** 3 failures in a row move a model to the back for 60 s, so a dead model doesn't make every job wait for its timeout. It's kept in memory per worker, which is good enough here; a shared breaker in Redis would be the next step.
+- **Paying twice:** if the model succeeds but saving the audio fails, we don't try another model (that would pay a second time). The job is retried later. Caching the audio before upload would avoid even that.
+- **Spend guard:** `FAL_MAX_DURATION_SEC` caps live song length (default 60 s). A longer request gets a 422 before any charge.

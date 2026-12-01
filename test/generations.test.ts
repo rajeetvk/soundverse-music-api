@@ -3,10 +3,9 @@ import { eq } from 'drizzle-orm';
 import { creditLedger, generations } from '../src/db/schema.js';
 import { getUsage } from '../src/billing/allowance.js';
 import { createMockProvider } from '../src/providers/mock.js';
-import { createProviders } from '../src/providers/index.js';
 import { claimNextJob, processNextJob } from '../src/jobs/worker.js';
 import { bearer, createTestContext, setPlan, signUp, verifyEmail } from './helpers.js';
-import { createTestStorage } from './helpers.js';
+import { createTestProviders, createTestStorage, providersOf } from './helpers.js';
 
 const ctx = await createTestContext();
 const { app, database, workerDeps } = ctx;
@@ -202,15 +201,13 @@ describe('cancel', () => {
     const mock = createMockProvider({ latencyMs: 0, failureRate: 0 });
     const cancelMidway = {
       ...workerDeps,
-      providers: {
-        forMode: () => ({
-          model: mock.model,
-          generate: async (req: Parameters<typeof mock.generate>[0], signal: AbortSignal) => {
-            await app.inject({ method: 'POST', url: `/v1/generations/${job.id}/cancel`, headers: bearer(liveKey) });
-            return mock.generate(req, signal);
-          },
-        }),
-      },
+      providers: providersOf({
+        ...mock,
+        generate: async (req, signal) => {
+          await app.inject({ method: 'POST', url: `/v1/generations/${job.id}/cancel`, headers: bearer(liveKey) });
+          return mock.generate(req, signal);
+        },
+      }),
     };
 
     const finished = await runUntilDone(job.id, cancelMidway);
@@ -241,7 +238,7 @@ describe('tenant isolation', () => {
 describe('provider failures', () => {
   it('Scenario 7: the model errors halfway every time: retried, then failed, and the credits come back', async () => {
     const { accountId, liveKey } = await liveAccount('starter');
-    const failing = { ...workerDeps, providers: createProviders({ liveProvider: 'mock', mock: { latencyMs: 10, failureRate: 1 } }) };
+    const failing = { ...workerDeps, providers: createTestProviders({ latencyMs: 10, failureRate: 1 }) };
     const job = (await create(liveKey, body({ license: 'sync' }))).json();
     expect((await getUsage(db, accountId)).credits.used).toBe(6);
 
@@ -263,7 +260,7 @@ describe('provider failures', () => {
     const slow = {
       ...workerDeps,
       providerTimeoutMs: 50,
-      providers: createProviders({ liveProvider: 'mock', mock: { latencyMs: 5000, failureRate: 0 } }),
+      providers: createTestProviders({ latencyMs: 5000 }),
     };
     const job = (await create(liveKey)).json();
     const finished = await runUntilDone(job.id, slow);
@@ -276,7 +273,7 @@ describe('provider failures', () => {
     let calls = 0;
     const flaky = {
       ...workerDeps,
-      providers: { forMode: () => createMockProvider({ latencyMs: 0, failureRate: 1, random: () => (calls++ === 0 ? 0 : 1) }) },
+      providers: providersOf(createMockProvider({ latencyMs: 0, failureRate: 1, random: () => (calls++ === 0 ? 0 : 1) })),
     };
     const job = (await create(liveKey)).json();
     const finished = await runUntilDone(job.id, flaky);

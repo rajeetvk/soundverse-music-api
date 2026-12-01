@@ -7,7 +7,8 @@ import { createDb, type Database } from '../src/db/client.js';
 import { createRedis, type RedisClient } from '../src/lib/redis.js';
 import { createStorage, type Storage } from '../src/storage/s3.js';
 import { createProviders, type Providers } from '../src/providers/index.js';
-import type { MockOptions } from '../src/providers/mock.js';
+import { createMockProvider, type MockOptions } from '../src/providers/mock.js';
+import type { MusicProvider } from '../src/providers/types.js';
 import type { WorkerDeps } from '../src/jobs/worker.js';
 
 // Tests need Postgres and Redis running: `docker compose up -d postgres redis`
@@ -30,7 +31,13 @@ export function createTestStorage(): Storage {
 
 // The mock provider, instant by default. Tests pass latency/failure options.
 export function createTestProviders(mock: Partial<MockOptions> = {}): Providers {
-  return createProviders({ liveProvider: 'mock', mock: { latencyMs: 0, failureRate: 0, ...mock } });
+  return providersOf(createMockProvider({ latencyMs: 0, failureRate: 0, ...mock }));
+}
+
+// Providers where live keys use exactly these models, in this order (and
+// test keys use the first one).
+export function providersOf(...live: MusicProvider[]): Providers {
+  return createProviders({ test: live[0]!, live });
 }
 
 export const TEST_ADMIN_TOKEN = 'test-admin-token-0123456789';

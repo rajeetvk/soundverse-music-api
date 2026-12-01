@@ -49,6 +49,19 @@ export async function createGeneration(
   const plan = await getAccountPlan(tx, auth.accountId);
   assertPlanAllows(plan, auth.mode, input.license);
 
+  // Is there a model whose terms allow this license, at this length, with
+  // or without vocals? If not, say so now, before charging anything.
+  const needs = { license: input.license, durationSec: input.duration_sec, instrumental: input.instrumental };
+  const [model] = deps.providers.candidates(auth.mode, needs);
+  if (!model) {
+    throw new ApiError(
+      422,
+      'no_model_for_request',
+      `No available model can make a ${input.instrumental ? 'instrumental' : 'vocal'} ${input.duration_sec}s track ` +
+        `under a ${input.license} license. Try a shorter duration${input.instrumental ? '' : ', instrumental: true'} or another license`,
+    );
+  }
+
   const [{ active }] = (await tx
     .select({ active: sql<number>`count(*)::int` })
     .from(generations)
@@ -88,7 +101,9 @@ export async function createGeneration(
       instrumental: input.instrumental,
       metadata: input.metadata,
       creditsCharged: charge.credits,
-      model: deps.providers.forMode(auth.mode).model,
+      // The model we expect to use. If the worker has to fail over, it
+      // overwrites this with the model that actually made the audio.
+      model: model.model,
     })
     .returning();
 

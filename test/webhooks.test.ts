@@ -4,11 +4,10 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { generations, webhookDeliveries, webhookEvents } from '../src/db/schema.js';
 import { processNextJob } from '../src/jobs/worker.js';
-import { createProviders } from '../src/providers/index.js';
 import { processNextDelivery, RETRY_SCHEDULE_SEC, type DeliveryDeps } from '../src/webhooks/delivery.js';
 import { signPayload, verifySignature, WebhookVerificationError } from '../src/webhooks/signature.js';
 import { classifyIp, createUrlGuard, type Resolver } from '../src/webhooks/url-guard.js';
-import { bearer, createTestContext, setPlan, signUp, verifyEmail } from './helpers.js';
+import { bearer, createTestContext, createTestProviders, setPlan, signUp, verifyEmail } from './helpers.js';
 
 // The app under test allows private URLs, so webhooks can reach the receiver
 // these tests run on 127.0.0.1. The SSRF tests build strict guards of their own.
@@ -298,7 +297,7 @@ describe('delivery', () => {
     await register(key, { url: (await receiver()).url });
 
     // failed: a provider that always fails
-    const failing = { ...workerDeps, providers: createProviders({ liveProvider: 'mock', mock: { latencyMs: 0, failureRate: 1 } }), maxAttempts: 1 };
+    const failing = { ...workerDeps, providers: createTestProviders({ failureRate: 1 }), maxAttempts: 1 };
     const res = await app.inject({ method: 'POST', url: '/v1/generations', headers: bearer(key), payload: { prompt: 'x', duration_sec: 5 } });
     const id = res.json().id;
     for (let i = 0; i < 50; i++) {
