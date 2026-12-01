@@ -7,6 +7,7 @@ export type AuditAction =
   | 'account.email_verified'
   | 'account.login'
   | 'account.plan_changed'
+  | 'dashboard.login'
   | 'api_key.created'
   | 'api_key.rotated'
   | 'api_key.revoked'

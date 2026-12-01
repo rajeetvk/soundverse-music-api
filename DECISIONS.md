@@ -212,3 +212,25 @@ The brief is deliberately incomplete in places. This file records each call that
 - **Circuit breaker:** 3 failures in a row move a model to the back for 60 s, so a dead model doesn't make every job wait for its timeout. It's kept in memory per worker, which is good enough here; a shared breaker in Redis would be the next step.
 - **Paying twice:** if the model succeeds but saving the audio fails, we don't try another model (that would pay a second time). The job is retried later. Caching the audio before upload would avoid even that.
 - **Spend guard:** `FAL_MAX_DURATION_SEC` caps live song length (default 60 s). A longer request gets a 422 before any charge.
+
+## 29. Dashboard login: a short-lived, read-mostly key
+
+- **What it is.** Logging in to the dashboard (`POST /v1/dashboard/sessions`, email and password) creates a row in `api_keys` with `kind = 'dashboard'`. It expires after 8 hours and has the scopes `usage:read`, `keys:manage` and `generations:read`. The page sends it as a normal Bearer key, so revocation, expiry, scope checks and hashing all come from code that's already tested. A separate session system would have meant a second way in to secure.
+- **Why not reuse `POST /v1/auth/login`?** That creates a full-power key on every login, which would pile up in the key list, and the dashboard's own requests would use up the customer's API rate limit.
+- **What it can't do.** It has no `generations:write`, so it can't spend credits. Because a key can't grant scopes it lacks (part 2), it can't create a key that generates either. It can't be rotated into an API key. It's hidden from `GET /v1/keys`, because it isn't a key a developer manages.
+- **Its own rate limit** (600 requests an hour per session) instead of the account's API limit. Browsing your usage page shouldn't make your integration hit `429`.
+- **Storage in the browser.** The token sits in `sessionStorage` (gone when the tab closes). The risk is cross-site scripting, so the page loads only its own script under a strict Content-Security-Policy (no inline or third-party code, no framing). It also writes API data with `textContent`, never as HTML; a test checks the script for HTML-writing calls. An HttpOnly cookie would also hide the token from scripts, but it brings CSRF protection and a second auth path, which is too much for a minimal dashboard.
+- **Creating keys stays in the API.** The dashboard only lists and revokes. Showing a brand-new secret in the browser is one more place for it to leak, and the quickstart already covers key creation.
+
+## 30. The OpenAPI spec is generated from the code
+
+- The spec comes from the same Zod schemas that validate requests and filter responses (`@fastify/swagger` with `fastify-type-provider-zod`). A field can't be in the API but missing from the docs, or the other way round.
+- It's served live at `/openapi.json` (and browsable at `/docs`), and also committed as `docs/openapi.json` so a reviewer can read it without running anything. A test fails if the committed copy is out of date.
+- Every operation also lists a `default` response with the standard error body, because any route can return 401, 429 or 500.
+- The admin route (operator token, not an API key) is left out of the public spec.
+
+## 31. The quickstart is tested by running it
+
+- Scenario 9 says "a developer runs the whole quickstart with a test key". The test does exactly that: it takes the bash blocks from `QUICKSTART.md`, runs them with `bash` against a real server, and checks that `song.wav` downloads. It changes only the port and the email. If someone edits the quickstart and breaks it, the test fails.
+- The PowerShell version isn't run by the tests (there's no PowerShell in the test environment). It makes the same requests, but it has to be checked by hand on Windows.
+

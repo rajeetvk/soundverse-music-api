@@ -1,0 +1,31 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: #1c1c1e; background: #f6f6f8; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 12px 24px; background: #fff; border-bottom: 1px solid #e3e3e8; }
+header h1 { font-size: 18px; margin: 0; }
+#whoami { display: flex; gap: 12px; align-items: center; }
+main { max-width: 1000px; margin: 0 auto; padding: 24px; }
+section { background: #fff; border: 1px solid #e3e3e8; border-radius: 8px; padding: 16px 20px; margin-bottom: 20px; }
+h2 { font-size: 17px; margin: 0 0 8px; }
+h3 { font-size: 14px; margin: 16px 0 6px; }
+.muted { color: #6b6b73; font-size: 13px; }
+.error { background: #fdecec; color: #8a1c1c; padding: 10px 14px; border-radius: 6px; }
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #eee; }
+.badge.ok { background: #e3f5e8; color: #1d6b34; }
+.badge.warn { background: #fff4dc; color: #7a5200; }
+form { display: grid; gap: 10px; max-width: 320px; }
+label { display: grid; gap: 4px; font-size: 13px; }
+input { padding: 8px; border: 1px solid #c9c9cf; border-radius: 6px; font: inherit; }
+button { padding: 6px 12px; border: 1px solid #c9c9cf; border-radius: 6px; background: #fff; font: inherit; cursor: pointer; }
+button[type=submit] { background: #1c1c1e; color: #fff; border-color: #1c1c1e; }
+button.danger { color: #a01818; border-color: #e0b4b4; }
+button.danger.confirm { background: #a01818; color: #fff; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; vertical-align: top; }
+th { color: #6b6b73; font-weight: 500; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.meter { height: 10px; background: #eee; border-radius: 5px; overflow: hidden; margin: 8px 0; }
+#meter-fill { height: 100%; width: 0; background: #3a6df0; }
+#meter-fill.over { background: #d0442f; }
+code { font-size: 12px; }
+@media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }

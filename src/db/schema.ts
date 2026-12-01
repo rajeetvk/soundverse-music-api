@@ -89,12 +89,18 @@ export const apiKeys = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     // The key that replaced this one when it was rotated.
     rotatedToId: uuid('rotated_to_id'),
+    // 'api' for keys a developer puts in their code. 'dashboard' for the
+    // short-lived key the dashboard gets when you log in there: it can read
+    // but not generate, it is hidden from the key list, and its requests
+    // don't count against the account's API rate limit.
+    kind: text('kind', { enum: ['api', 'dashboard'] }).notNull().default('api'),
   },
   (t) => [
     index('api_keys_account_id_idx').on(t.accountId),
     // The TypeScript enum above only protects our own code. This makes
     // Postgres itself reject any other value.
     check('api_keys_mode_check', sql`${t.mode} in ('test', 'live')`),
+    check('api_keys_kind_check', sql`${t.kind} in ('api', 'dashboard')`),
   ],
 );
 
