@@ -417,10 +417,14 @@ describe('delivery', () => {
     // Sandbox allows 1 job at a time, so finish them one by one.
     const jobs = [];
     for (let i = 0; i < 6; i++) jobs.push(await finishJob(key));
-    // 12 senders race for 6 deliveries.
-    for (let round = 0; round < 5; round++) {
+    // 12 senders race for 6 deliveries. The queue is shared with other test
+    // files (and older runs' retries that are now due), so keep going until
+    // ours have arrived instead of assuming 5 rounds are enough.
+    for (let round = 0; round < 50 && r.received.length < jobs.length; round++) {
       await Promise.all(Array.from({ length: 12 }, () => processNextDelivery(deliveryDeps)));
     }
+    // One more round, so a duplicate send would have its chance to show up.
+    await Promise.all(Array.from({ length: 12 }, () => processNextDelivery(deliveryDeps)));
     const ids = r.received.map((x) => JSON.parse(x.body).data.object.id).sort();
     expect(ids).toEqual(jobs.map((j) => j.id).sort());
   });

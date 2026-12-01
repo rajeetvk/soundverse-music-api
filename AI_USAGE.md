@@ -201,6 +201,8 @@ The dashboard was also driven in a real browser (Playwright):
 
     *To verify:* run `docker compose run --rm test` once on a normal machine.
 
+43. **A webhook test depended on an empty queue.** "Many senders at once" ran exactly 5 rounds of 12 senders and expected all 6 of its deliveries to be sent. The queue is shared, though. After the sandbox sat idle for an hour, older runs' retries came due and used up those rounds, so the test failed once in the full suite. It passed on its own. *Caught by:* the final full run. *Fix:* keep sending until its deliveries arrive (bounded), then one extra round so a duplicate would still show. Removing `SKIP LOCKED` still makes it fail.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
