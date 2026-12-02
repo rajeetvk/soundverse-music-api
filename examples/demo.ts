@@ -85,7 +85,7 @@ async function songDemo(): Promise<string> {
   if (!key) {
     const acc = await signUp();
     key = acc.key;
-    console.log(`  New account ${acc.email}`);
+    console.log(`  New account ${acc.email}  ${dim('(password: a-long-password, for the dashboard in step 2)')}`);
   }
   console.log(`  Key: ${key.slice(0, 12)}…  ${dim('(shown once at sign-up; the server only stores its hash)')}`);
 
@@ -129,6 +129,7 @@ async function revokeDemo(key: string) {
     await call('DELETE', `/v1/keys/${created.data.id}`, { key });
   } else {
     console.log(`\n  Now open ${BASE}/dashboard, find "demo key (revoke me)" and click Revoke twice.`);
+    console.log(`  ${dim("Only that one: the other key is still used in step 4.")}`);
     for (;;) {
       await pause('Press Enter once you have revoked it');
       const check = await call('GET', '/v1/me', { key: second, quiet: true });
@@ -178,6 +179,10 @@ async function webhookDemo(key?: string) {
   const url = `http://${WEBHOOK_HOST}:${WEBHOOK_PORT}/webhooks`;
   console.log(`\n  Now a real receiver, running inside this script at ${url}:`);
   const ep = await call('POST', '/v1/webhook_endpoints', { key, body: { url } });
+  if (ep.status === 401) {
+    console.log(red(`  This account's key no longer works. Was it the one revoked in step 2? Run just this part: npx tsx examples/demo.ts webhook`));
+    return;
+  }
   if (ep.status !== 201) {
     console.log(red(`  Set WEBHOOK_ALLOW_PRIVATE_URLS=true in .env and run "docker compose up -d" (local testing only).`));
     return;

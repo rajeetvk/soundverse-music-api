@@ -207,6 +207,8 @@ The dashboard was also driven in a real browser (Playwright):
 
 45. **Settings in `.env` were silently ignored under Docker.** `.env.example` lists `AUTH_RATE_LIMIT_PER_MINUTE`, `MOCK_FAILURE_RATE`, `MOCK_LATENCY_MS`, `PROVIDER_TIMEOUT_MS` and `MAX_ATTEMPTS`, but `docker-compose.yml` never passed them to the containers. A reviewer who raised the sign-up limit to create many test accounts, or set a failure rate to try scenario 7, would have seen no change. *Caught by:* re-reading the brief's "we will attack your system with our own requests" and walking through what a reviewer would need. *Fix:* compose passes them through, and the README has a "For reviewers" section. Checked on the real Docker stack: the values reach the container, 15 sign-ups in a row succeed with the raised limit, and `MOCK_FAILURE_RATE=1` fails a live job and refunds it.
 
+46. **The demo script blamed the wrong setting when step 4 failed.** If the key used in step 4 had been revoked in step 2, the webhook step got 401 but told you to set `WEBHOOK_ALLOW_PRIVATE_URLS`, which was not the problem. The script also made an account without showing its password, so you couldn't log into the dashboard for step 2. *Caught by:* you, in a practice run on Windows. *Fix:* step 2 now says to revoke only the demo key, a 401 in step 4 says what happened and how to rerun that part, and the sign-up line shows the password.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
