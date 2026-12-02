@@ -28,6 +28,36 @@ The app container applies database migrations on start, and the `worker` contain
 
 Real music is off until you add a fal.ai key to `.env` (see [Music models](#music-models)). Until then, live keys use the mock model, and the job's `model` field says so.
 
+## For reviewers: testing the running system
+
+Everything below works against `docker compose up` with no music-provider key. Live keys then use the mock model, and the job's `model` field says so.
+
+**Get an account on any plan, with a live key** (the admin token is the docker-compose default):
+```bash
+B=http://localhost:3000
+curl -s -X POST $B/v1/accounts -H 'content-type: application/json' \
+  -d '{"email":"reviewer1@example.com","password":"a-long-password"}'          # -> account.id, a test key
+docker compose logs app | grep verify-email                                   # open the newest link: verifies the email
+curl -s -X PATCH $B/v1/admin/accounts/<account.id>/plan -H 'x-admin-token: local-dev-admin-token-change-me' \
+  -H 'content-type: application/json' -d '{"plan":"starter"}'                 # or "growth"
+curl -s -X POST $B/v1/auth/login -H 'content-type: application/json' \
+  -d '{"email":"reviewer1@example.com","password":"a-long-password","mode":"live"}'   # -> a live key
+```
+
+**Settings in `.env`** (then run `docker compose up -d` again):
+
+| Setting | Default | Why you might change it |
+| --- | --- | --- |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | 10 | Sign-ups and logins per IP per minute. Raise it to create many test accounts from one machine; otherwise you'll get 429 on sign-up |
+| `MOCK_FAILURE_RATE` | 0 | 0 to 1. Set it to 1 to see scenario 7 (retries, then `failed` and a refund) |
+| `MOCK_LATENCY_MS` / `PROVIDER_TIMEOUT_MS` | 3000 / 120000 | Set the latency above the timeout to see `provider_timeout` |
+| `MAX_ATTEMPTS` | 3 | How many times a job is tried |
+| `WEBHOOK_ALLOW_PRIVATE_URLS` | false | Set it to true to receive webhooks on your own machine (`http://host.docker.internal:<port>/...`). Metadata addresses stay blocked |
+
+Rate limits and parallel limits are **per account** (Sandbox: 60 requests an hour, 1 job at a time). A test that fires many requests from one Sandbox account gets 429 quickly, which is correct behaviour. Use a Starter or Growth account for load.
+
+Each scenario's expected behaviour, and the test that proves it, is in [DECISIONS.md](DECISIONS.md#behaviour-for-each-acceptance-scenario).
+
 ## Status
 
 What works, what's partial and what's missing, measured against the brief. Each "Works" line has tests. Run them with the command above.
