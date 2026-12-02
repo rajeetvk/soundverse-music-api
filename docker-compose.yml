@@ -65,6 +65,15 @@ services:
       LIVE_PROVIDERS: ${LIVE_PROVIDERS:-mock}
       FAL_KEY: ${FAL_KEY:-}
       FAL_MAX_DURATION_SEC: ${FAL_MAX_DURATION_SEC:-60}
+      # Knobs for testing against the running stack (set them in .env):
+      # sign-up/login attempts per IP per minute (raise it to create many test
+      # accounts from one machine), and the mock model's speed and failure
+      # rate (scenario 7), plus how long and how often a job is tried.
+      AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-10}
+      MOCK_LATENCY_MS: ${MOCK_LATENCY_MS:-3000}
+      MOCK_FAILURE_RATE: ${MOCK_FAILURE_RATE:-0}
+      PROVIDER_TIMEOUT_MS: ${PROVIDER_TIMEOUT_MS:-120000}
+      MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
     # So host.docker.internal (your machine) resolves on Linux too; Docker Desktop has it built in.
     extra_hosts:
       - "host.docker.internal:host-gateway"
