@@ -209,6 +209,8 @@ The dashboard was also driven in a real browser (Playwright):
 
 46. **The demo script blamed the wrong setting when step 4 failed.** If the key used in step 4 had been revoked in step 2, the webhook step got 401 but told you to set `WEBHOOK_ALLOW_PRIVATE_URLS`, which was not the problem. The script also made an account without showing its password, so you couldn't log into the dashboard for step 2. *Caught by:* you, in a practice run on Windows. *Fix:* step 2 now says to revoke only the demo key, a 401 in step 4 says what happened and how to rerun that part, and the sign-up line shows the password.
 
+47. **Running one part of the demo always used a new account.** `demo.ts webhook` signed up a fresh account, so you couldn't rerun it on the account you'd shown in the video. Rerunning it on one account would also have left the old receiver registered, and its old secret would have produced a REJECTED line. *Caught by:* you asking to run it again on the same account. *Fix:* the revoke and webhook parts ask for a key (Enter still signs up), and the webhook part removes its own earlier receiver first. Checked by running the webhook part twice on one account: both runs verified, with no REJECTED line, and the full `--auto` run still passes.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
