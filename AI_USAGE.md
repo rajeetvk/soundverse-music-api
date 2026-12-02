@@ -205,6 +205,8 @@ The dashboard was also driven in a real browser (Playwright):
 
 44. **The quickstart test failed on Windows.** Git on Windows checks files out with CRLF line endings, so the test's search for code blocks starting with "```bash" plus a newline found none. Even if it had found them, bash can't run lines ending in `\r`. All my runs were on Linux, so nothing showed it. *Caught by:* you, running `docker compose run --rm test` on Windows: 187 of 188 passed. *Fix:* the test turns CRLF into LF before reading the blocks, and a `.gitattributes` file keeps text files LF on every checkout. The fix was checked by converting QUICKSTART.md to CRLF: the test failed the same way, and passes after the fix.
 
+45. **Settings in `.env` were silently ignored under Docker.** `.env.example` lists `AUTH_RATE_LIMIT_PER_MINUTE`, `MOCK_FAILURE_RATE`, `MOCK_LATENCY_MS`, `PROVIDER_TIMEOUT_MS` and `MAX_ATTEMPTS`, but `docker-compose.yml` never passed them to the containers. A reviewer who raised the sign-up limit to create many test accounts, or set a failure rate to try scenario 7, would have seen no change. *Caught by:* re-reading the brief's "we will attack your system with our own requests" and walking through what a reviewer would need. *Fix:* compose passes them through, and the README has a "For reviewers" section. Checked on the real Docker stack: the values reach the container, 15 sign-ups in a row succeed with the raised limit, and `MOCK_FAILURE_RATE=1` fails a live job and refunds it.
+
 ## Known gaps, by design for now
 
 These aren't bugs, but a reviewer should know about them:
