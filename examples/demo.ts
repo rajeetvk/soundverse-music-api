@@ -10,6 +10,8 @@
 //   4. a webhook arriving and being verified (plus an SSRF attempt and a replay)
 //
 // Run one part only:   npx tsx examples/demo.ts webhook   (song | revoke | burst | webhook)
+// song, revoke and webhook ask for a key, so you can rerun them on your own account.
+// burst always makes its own Starter account, so your plan is never changed.
 // Needs the stack running (docker compose up -d) and, for the webhook part,
 // WEBHOOK_ALLOW_PRIVATE_URLS=true in .env so the worker may call your machine.
 import http from 'node:http';
@@ -78,15 +80,19 @@ async function waitForJob(key: string, id: string) {
   throw new Error('job did not finish in 2 minutes: is the worker running? (docker compose ps)');
 }
 
+// Use your own account's key, or press Enter for a fresh account.
+async function getKey(): Promise<string> {
+  const pasted = AUTO ? '' : await ask('Paste an API key from your account (or press Enter to sign up a new account here): ');
+  if (pasted) return pasted;
+  const acc = await signUp();
+  console.log(`  New account ${acc.email}  ${dim('(password: a-long-password, for the dashboard)')}`);
+  return acc.key;
+}
+
 // ── 1. Sign-up to first song ───────────────────────────────────────────────
 async function songDemo(): Promise<string> {
   title('1. Sign-up to first song');
-  let key = await ask('Paste the API key the dashboard showed you (or press Enter to sign up a new account here): ');
-  if (!key) {
-    const acc = await signUp();
-    key = acc.key;
-    console.log(`  New account ${acc.email}  ${dim('(password: a-long-password, for the dashboard in step 2)')}`);
-  }
+  const key = await getKey();
   console.log(`  Key: ${key.slice(0, 12)}…  ${dim('(shown once at sign-up; the server only stores its hash)')}`);
 
   console.log(`\n  Start a generation. It returns 202 at once; a worker makes the song in the background.`);
@@ -178,6 +184,12 @@ async function webhookDemo(key?: string) {
 
   const url = `http://${WEBHOOK_HOST}:${WEBHOOK_PORT}/webhooks`;
   console.log(`\n  Now a real receiver, running inside this script at ${url}:`);
+  // Running again on the same account: remove the receiver from last time, so
+  // its old secret doesn't send a second (unverifiable) copy of each event.
+  const existing = await call('GET', '/v1/webhook_endpoints', { key, quiet: true });
+  for (const old of existing.data?.data ?? []) {
+    if (old.url === url) await call('DELETE', `/v1/webhook_endpoints/${old.id}`, { key, quiet: true });
+  }
   const ep = await call('POST', '/v1/webhook_endpoints', { key, body: { url } });
   if (ep.status === 401) {
     console.log(red(`  This account's key no longer works. Was it the one revoked in step 2? Run just this part: npx tsx examples/demo.ts webhook`));
@@ -257,7 +269,7 @@ async function main() {
     await pause();
   }
   if (!only || only === 'revoke') {
-    key ??= (await signUp()).key;
+    key ??= await getKey();
     await revokeDemo(key);
     await pause();
   }
@@ -265,7 +277,7 @@ async function main() {
     await burstDemo();
     await pause();
   }
-  if (!only || only === 'webhook') await webhookDemo(key);
+  if (!only || only === 'webhook') await webhookDemo(key ?? (await getKey()));
   console.log(`\n${bold('Done.')}`);
   rl.close();
 }
